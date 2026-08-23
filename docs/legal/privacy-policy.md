@@ -1,7 +1,7 @@
 # Gloss — Privacy Policy
 
-**Effective date:** 2026-04-17
-**Last updated:** 2026-04-17
+**Effective date:** 2026-08-22
+**Last updated:** 2026-08-22
 
 Gloss ("we", "us", "our") operates the Gloss browser extension and the web
 application at **https://gloss.space** (collectively, the "Service"). This
@@ -44,12 +44,25 @@ information beyond what is listed here.
 When you create an account, we collect:
 
 - **Name**, **email address**, and (if you provide them) **profile image**,
-  **username**, **bio**, **website**, and **social handles** (e.g., X/Twitter,
+  **username**, **bio**, **website**, and **social handles** (X/Twitter and
   GitHub).
-- **Authentication credentials** handled by our auth provider
-  ([Better-Auth](https://www.better-auth.com/)), including a hashed password
-  (if you sign in with email + password), passkeys you register, and OAuth
-  identifiers if you sign in with Google or Apple.
+- **Authentication material** handled by our auth provider
+  ([Better-Auth](https://www.better-auth.com/)). Gloss does **not** offer
+  email-and-password sign-in, so we never hold a password for your account.
+  We store only what your chosen sign-in method requires:
+  - **Magic link** — a one-time sign-in link is emailed to your address and
+    expires after 10 minutes.
+  - **Passkey** — the public key and credential identifier of each passkey
+    you register. The private key never leaves your device.
+  - **Sign in with Google** / **Sign in with Apple** — the account
+    identifier the provider returns, plus the name, email address, and
+    profile image it releases to us. These providers are offered only on
+    deployments configured with the corresponding credentials; they are not
+    enabled on gloss.space today, where magic link and passkey are the
+    available methods.
+- **Session records**: an opaque session token, its expiry, and the IP
+  address and browser user-agent recorded when the session was created. These
+  let you stay signed in and let us spot suspicious sign-ins.
 - **Email verification status** and related verification tokens.
 
 ### 3.2 Content you create
@@ -83,9 +96,17 @@ When you create an account, we collect:
 
 ### 3.6 Optional integrations
 
-- **Curius import**: if you choose to import your highlights from Curius, we
-  temporarily store a Curius API token you provide so we can fetch your data.
-  You can delete this credential from your account at any time.
+- **Curius**: only if you choose to connect a [Curius](https://curius.app)
+  account. The extension signs you in to Curius directly from your browser
+  and hands the resulting access token to Gloss, where we store it together
+  with your Curius user ID, username, and display name so we can fetch your
+  library on your behalf. Imported links and highlights become ordinary Gloss
+  highlights and bookmarks, tagged with their import source. We also keep the
+  Curius user IDs, usernames, and display names of the Curius accounts that
+  appear in your library, so imported items can be attributed, and we cache
+  the Curius activity feed we fetch for you for a short period so the
+  dashboard does not re-request it on every load. You can disconnect Curius
+  from your account at any time, which deletes the stored token.
 
 ### 3.7 Automatically collected
 
@@ -109,13 +130,15 @@ When you create an account, we collect:
 The Gloss extension requests the following Chrome permissions. We use each one
 only for the purpose described:
 
-| Permission                     | Why we need it                                                                                                                                                |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `<all_urls>` (host permission) | Required to inject the content script that lets you highlight text on any webpage you visit. We only **read** and **store** content you explicitly highlight. |
-| `storage`                      | Store local settings (theme, session state) in the browser.                                                                                                   |
-| `activeTab`                    | Interact with the page you're currently viewing when you invoke Gloss.                                                                                        |
-| `cookies`                      | Maintain your signed-in session with the Gloss backend.                                                                                                       |
-| `offscreen`                    | Run isolated tasks (e.g., parsing selectors) without disrupting the page.                                                                                     |
+| Permission                     | Why we need it                                                                                                                                                                                     |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `<all_urls>` (host permission) | Required to inject the content script that lets you highlight text on any webpage you visit. We only **read** and **store** content you explicitly highlight.                                      |
+| `storage`                      | Store local settings and your signed-in session in the browser.                                                                                                                                    |
+| `offscreen`                    | Open a hidden document that runs `window.matchMedia("(prefers-color-scheme: dark)")` so the toolbar icon matches your system theme. A service worker has no DOM and cannot answer that on its own. |
+
+That is the complete permission list. The extension does not request
+`cookies`, `tabs`, `history`, `bookmarks`, `webRequest`, or any other
+permission.
 
 The extension does **not** read the full content of pages you visit, modify
 pages without your action, or send any information to our servers unless you
@@ -132,30 +155,53 @@ We use the information above to:
 - Render friends' highlights on pages you visit, when they have shared them
   with you.
 - Authenticate you and secure your account.
-- Communicate with you about your account (e.g., email verification,
-  magic-link sign-in, security notices).
+- Email you a sign-in link when you ask for one, and contact you about your
+  account when something needs your attention (service or security notices).
 - Prevent abuse, debug issues, and enforce our Terms of Service.
 - Comply with legal obligations.
 
 We do **not** use your content to train machine-learning or AI models, and we
 do **not** use it for advertising.
 
+### Limited use of the data the extension handles
+
+- We do **not** sell your data to third parties.
+- We do **not** use or transfer your data for any purpose unrelated to the
+  Service's single purpose — letting you highlight webpages, save bookmarks,
+  and share those with friends you add.
+- We do **not** use or transfer your data to determine creditworthiness or
+  for lending purposes.
+
+The use of information received from Google APIs will adhere to the Chrome Web Store User Data Policy, including the Limited Use requirements.
+
 ## 6. Who we share it with
 
 We share information only with service providers we rely on to run the
 Service, and only to the extent needed. Current subprocessors:
 
-| Provider                                                  | Purpose                                             | Location             |
-| --------------------------------------------------------- | --------------------------------------------------- | -------------------- |
-| **Convex** ([convex.dev](https://www.convex.dev/))        | Primary backend, database, and serverless functions | United States        |
-| **Cloudflare**                                            | Web hosting (Workers) and DNS for `gloss.space`     | Global edge network  |
-| **Better-Auth** (self-hosted component running on Convex) | Authentication                                      | (runs inside Convex) |
-| **Google** (optional)                                     | "Sign in with Google" OAuth, if you choose it       | United States        |
-| **Apple** (optional)                                      | "Sign in with Apple" OAuth, if you choose it        | United States        |
-| **Resend** (optional)                                     | Sending magic-link and verification emails          | United States        |
+| Provider                                           | Purpose                                                                                                            | Location            |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ------------------- |
+| **Convex** ([convex.dev](https://www.convex.dev/)) | Backend, database, and serverless functions. Authentication runs here too, as a self-hosted Better-Auth component. | United States       |
+| **Cloudflare**                                     | Web hosting (Workers) and DNS for `gloss.space`                                                                    | Global edge network |
+| **Resend**                                         | Sending magic-link sign-in emails. Receives your email address and the link.                                       | United States       |
+| **Curius** ([curius.app](https://curius.app))      | Only if you connect a Curius account: we call the Curius API with your token to read your library.                 | United States       |
+
+Two further providers apply only if the deployment you use has them enabled
+and you choose that sign-in method. Neither is enabled on `gloss.space`
+today:
+
+| Provider   | Purpose                                       | Location      |
+| ---------- | --------------------------------------------- | ------------- |
+| **Google** | "Sign in with Google" OAuth, if you choose it | United States |
+| **Apple**  | "Sign in with Apple" OAuth, if you choose it  | United States |
+
+Fonts, icons, and every other asset ship inside the extension and the web
+app themselves. Neither contacts a third-party CDN, font host, analytics
+endpoint, or advertising network.
 
 If our list of subprocessors changes, we will update this page. We do not
-sell, rent, or trade your personal information.
+sell, rent, or trade your personal information, and we do not transfer it to
+anyone for purposes unrelated to running the Service.
 
 We may disclose information if required by law, to respond to valid legal
 process, or to protect the rights, property, or safety of Gloss, our users,
@@ -179,14 +225,17 @@ their next sync.
 ## 8. Data retention
 
 - We keep your account and content for as long as your account is active.
-- If you delete a highlight, bookmark, or comment, it is removed from the
-  active database. Soft-deleted comments are retained for up to **30 days**
-  to allow recovery, then hard-deleted.
-- If you delete your account, we delete your profile, highlights, bookmarks,
-  comments, tags, API keys, and Curius credentials within **30 days**.
-  Content you posted in shared contexts (e.g., replies to another user's
-  highlight) may be anonymized rather than deleted, so the surrounding
-  conversation remains intelligible.
+- Deleting a highlight, bookmark, or tag erases the record, and any comments
+  and @-mentions attached to that highlight, from the database.
+- Deleting a comment marks it deleted and drops its @-mentions, so it stops
+  being served to anyone. The comment row itself stays in the database until
+  the parent highlight is deleted or you close your account.
+- To close your account, email **gloss@agucova.dev** from the address on the
+  account. Within **30 days** we erase your profile, highlights (and the
+  comments on them), bookmarks, tags, friendships, API keys, and Curius
+  credentials. Comments you left on other people's highlights are marked
+  deleted and stop being served, so the surrounding thread stays readable;
+  they are erased when that highlight is deleted.
 - Backups and operational logs may retain residual data for up to **90 days**
   before being overwritten.
 
@@ -195,8 +244,10 @@ their next sync.
 - All traffic between your browser and our servers is encrypted in transit
   with TLS.
 - API keys are stored as cryptographic hashes; we cannot recover a lost key.
-- Passwords are hashed by our authentication provider using industry-standard
-  algorithms.
+- There are no passwords to steal: Gloss authenticates with magic links,
+  passkeys, and (where enabled) Google or Apple sign-in only.
+- Sensitive actions — sign-in emails, friend requests, comments, highlight
+  creation, username changes, and CLI authorization — are rate-limited.
 - Access to production systems is limited to the people who need it.
 
 No system is perfectly secure. If we become aware of a security breach that
@@ -215,8 +266,12 @@ including the right to:
 - **Withdraw consent** where processing is based on consent.
 - **Lodge a complaint** with your local data-protection authority.
 
-Most of these are available directly from your account settings. For anything
-else, email **gloss@agucova.dev** and we will respond within 30 days.
+You can exercise several of these yourself: your profile, visibility
+settings, tags, highlights, and bookmarks are editable and deletable from
+your account settings, and the Gloss CLI will dump your highlights,
+bookmarks, and tags as JSON, CSV, or Markdown using a `read`-scoped API key.
+Account closure and full-account exports are handled by request — email
+**gloss@agucova.dev** and we will respond within 30 days.
 
 ### California residents (CCPA/CPRA)
 

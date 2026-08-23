@@ -1,7 +1,7 @@
 # Gloss — Terms of Service
 
-**Effective date:** 2026-04-17
-**Last updated:** 2026-04-17
+**Effective date:** 2026-08-22
+**Last updated:** 2026-08-22
 
 These Terms of Service ("Terms") govern your use of the Gloss browser
 extension, the website at **https://gloss.space**, the Gloss CLI, and any
@@ -102,11 +102,12 @@ If another user harasses you or violates these Terms, report them to
 
 ## 6. Browser extension
 
-The Gloss extension is distributed through the **Chrome Web Store** and
-**Firefox Add-ons** (and, potentially, other browser extension catalogs).
-Your use of the extension is also subject to the terms of the store you
-installed it from. The extension requests only the permissions necessary for
-the Service to function; see the Privacy Policy for details.
+The Gloss extension is distributed through browser extension catalogs —
+currently the **Chrome Web Store** and **Firefox Add-ons**. Your use of the
+extension is also subject to the terms of the store you installed it from.
+The extension requests only the permissions necessary for the Service to
+function (`storage`, `offscreen`, and host access); see §4 of the Privacy
+Policy for the full list and the reason for each.
 
 ## 7. API and CLI
 
@@ -144,8 +145,9 @@ compensation.
 
 ## 11. Termination
 
-**By you.** You may delete your account at any time from your account
-settings. Deletion is handled as described in the Privacy Policy.
+**By you.** You may close your account at any time by emailing
+**gloss@agucova.dev** from the address on the account. Deletion is handled as
+described in the Privacy Policy.
 
 **By us.** We may suspend or terminate your access immediately, with or
 without notice, if you violate these Terms, create risk or legal exposure for
@@ -165,8 +167,9 @@ will be uninterrupted, secure, error-free, or that highlights will always
 re-anchor correctly on pages that have changed.
 
 You are responsible for keeping independent backups of content that matters
-to you. The export feature in your account settings is provided for this
-purpose.
+to you. The Gloss CLI can list your highlights, bookmarks, and tags as JSON,
+CSV, or Markdown with a `read`-scoped API key; for a full account export,
+email **gloss@agucova.dev**.
 
 ## 13. Limitation of liability
 
