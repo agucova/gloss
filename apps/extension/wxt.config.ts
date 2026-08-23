@@ -90,6 +90,13 @@ export default defineConfig({
 		chrome_url_overrides: {
 			newtab: "newtab.html",
 		},
+		// The content UI registers its own faces from these files. A font
+		// loaded through the FontFace API is fetched in the host page's
+		// context, so the extension origin has to expose them to every page
+		// the content script runs on.
+		web_accessible_resources: [
+			{ resources: ["fonts/*"], matches: ["<all_urls>"] },
+		],
 		// Each browser reads only its own identity field, and Chrome rejects a
 		// manifest carrying `browser_specific_settings`, so they stay split.
 		...(browser === "firefox"
