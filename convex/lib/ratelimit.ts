@@ -54,6 +54,16 @@ export const rateLimiter = new RateLimiter(components.rateLimiter, {
 		period: HOUR,
 	},
 
+	// Curius connect verifies a token against curius.app, so each call is an
+	// outbound request to a third party made on the caller's behalf. Bound it
+	// so a script can't use the deployment to probe tokens against Curius.
+	curiusConnect: {
+		kind: "token bucket",
+		rate: 10,
+		period: HOUR,
+		capacity: 10,
+	},
+
 	// Magic-link emails — keyed by the recipient address. Bounds the inbox
 	// of any one user (against harassment + Resend billing) without making
 	// legitimate "didn't arrive, resend" loops painful.

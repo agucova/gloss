@@ -252,7 +252,7 @@ async function handleCuriusGetStatus() {
  *   1. ask any live curius.app tabs for the token,
  *   2. if none has one, open a helper tab and wait for the user to sign in,
  *   3. on every navigation completion, re-ask the tab, and
- *   4. on first successful read, verify + persist via setCredentials and
+ *   4. on first successful read, verify + persist via curius.connect and
  *      kick off the import.
  *
  * The user gesture in the popup/web UI is the sole trigger — no flags,
@@ -285,16 +285,12 @@ async function finishConnectWithToken(
 	helperTabId: number | null
 ): Promise<boolean> {
 	try {
-		const creds = await connectCuriusWithToken(token);
+		await connectCuriusWithToken(token);
 		const client = getConvexClient();
-		await client.mutation(api.curius.setCredentials, {
-			token: creds.token,
-			tokenExpiresAt: creds.tokenExpiresAt,
-			curiusUserId: creds.curiusUserId,
-			curiusUsername: creds.curiusUsername,
-			firstName: creds.firstName,
-			lastName: creds.lastName,
-		});
+		// The backend re-verifies the token against Curius and reads the
+		// identity from that response; sending it from here would let the
+		// client choose which Curius account it claims.
+		await client.action(api.curius.connect, { token });
 		await markCuriusConnected();
 		await invalidateSocialCaches();
 		void runCuriusImport({ convexClient: client, token }).catch((err) => {
@@ -422,16 +418,12 @@ async function handleCuriusTokenHeartbeat(token: string) {
 		if (stored === token) {
 			return { accepted: false };
 		}
-		const creds = await connectCuriusWithToken(token);
+		await connectCuriusWithToken(token);
 		const client = getConvexClient();
-		await client.mutation(api.curius.setCredentials, {
-			token: creds.token,
-			tokenExpiresAt: creds.tokenExpiresAt,
-			curiusUserId: creds.curiusUserId,
-			curiusUsername: creds.curiusUsername,
-			firstName: creds.firstName,
-			lastName: creds.lastName,
-		});
+		// The backend re-verifies the token against Curius and reads the
+		// identity from that response; sending it from here would let the
+		// client choose which Curius account it claims.
+		await client.action(api.curius.connect, { token });
 		await markCuriusConnected();
 		await invalidateSocialCaches();
 		console.log("[Gloss] Curius token refreshed via heartbeat");

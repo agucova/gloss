@@ -1,5 +1,5 @@
 import { CuriusAuthError, CuriusClient } from "@gloss/curius";
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 
 import type { Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
@@ -19,6 +19,7 @@ import {
 	collectAuthorCuriusIds,
 	shapeFeedFromLibrary,
 } from "./lib/curiusFeed";
+import { rateLimiter } from "./lib/ratelimit";
 import { hashUrl, normalizeUrl } from "./lib/url";
 
 /**
@@ -39,8 +40,18 @@ const STALLED_IMPORT_MS = 15 * 60 * 1000;
  * The token is obtained by the extension via `POST curius.app/api/login`; it
  * never traverses Convex. We only persist the resulting JWT.
  */
-export const setCredentials = mutation({
+/**
+ * Persist a Curius connection whose token has already been verified against
+ * curius.app, and claim the identity mapping for the caller.
+ *
+ * Internal on purpose. The identity fields decide who a Curius author is
+ * shown as in every other user's bridge feed, so they must be derived from
+ * what Curius said about the token rather than from anything the client
+ * asserts. `curius.connect` is the public entry point.
+ */
+export const setCredentialsInternal = internalMutation({
 	args: {
+		userId: v.id("users"),
 		token: v.string(),
 		tokenExpiresAt: v.optional(v.number()),
 		curiusUserId: v.string(),
@@ -49,7 +60,7 @@ export const setCredentials = mutation({
 		lastName: v.string(),
 	},
 	handler: async (ctx, args) => {
-		const { userId } = await requireAuth(ctx);
+		const userId = args.userId;
 		const now = Date.now();
 
 		const existing = await ctx.db
@@ -89,10 +100,10 @@ export const setCredentials = mutation({
 			.first();
 
 		if (existingMapping) {
-			// Always point the mapping at the current Gloss user — if someone
-			// else was previously linked to this Curius ID, the latest connect
-			// wins (which matches the semantics of "whoever can authenticate as
-			// this Curius account owns the mapping").
+			// Point the mapping at the connecting Gloss user. Reaching this
+			// code required a token that curius.app accepted for exactly this
+			// curiusUserId, so the claim is backed by control of the Curius
+			// account rather than by an assertion from the client.
 			await ctx.db.patch(existingMapping._id, {
 				glossUserId: userId,
 				curiusUsername: args.curiusUsername,
@@ -110,6 +121,92 @@ export const setCredentials = mutation({
 				updatedAt: now,
 			});
 		}
+	},
+});
+
+/**
+ * Decode a JWT's `exp` claim into a millisecond epoch, or undefined when the
+ * token carries no usable expiry.
+ *
+ * This reads the claim without verifying the signature, which is fine for its
+ * only purpose: warning the user before a token dies. Nothing security-
+ * relevant rests on it — the token's authenticity is established by Curius
+ * accepting it, not by anything decoded here.
+ */
+function decodeJwtExpiryMs(token: string): number | undefined {
+	const [, encodedPayload] = token.split(".");
+	if (!encodedPayload) return undefined;
+	try {
+		const payload = JSON.parse(
+			atob(encodedPayload.replace(/-/g, "+").replace(/_/g, "/"))
+		) as { exp?: unknown };
+		if (typeof payload.exp !== "number") return undefined;
+		return payload.exp * 1000;
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * Connect a Curius account from a session token the user supplied.
+ *
+ * The token is the only argument. Every identity field is read back from
+ * Curius's own response to that token, because connecting also claims the
+ * `curiusUserMappings` row for that Curius id — and that row decides whose
+ * Gloss profile a Curius author links to in every other user's bridge feed.
+ * Accepting a client-supplied id would let any authenticated user claim any
+ * Curius identity and have that person's highlights attributed to them.
+ */
+export const connect = action({
+	args: { token: v.string() },
+	handler: async (
+		ctx,
+		args
+	): Promise<{ curiusUserId: string; curiusUsername: string }> => {
+		const userId = await requireActionUser(ctx);
+
+		await ctx.runMutation(internal.curius.consumeConnectBudget, { userId });
+
+		const client = new CuriusClient({ token: args.token, timeout: 15_000 });
+		let user: Awaited<ReturnType<typeof client.getUser>>;
+		try {
+			user = await client.getUser();
+		} catch (error) {
+			if (error instanceof CuriusAuthError) {
+				throw new ConvexError(
+					"Curius rejected that session. Sign in to curius.app and try again."
+				);
+			}
+			throw new ConvexError(
+				"Could not reach Curius to verify the connection. Try again shortly."
+			);
+		}
+
+		await ctx.runMutation(internal.curius.setCredentialsInternal, {
+			userId,
+			token: args.token,
+			tokenExpiresAt: decodeJwtExpiryMs(args.token),
+			curiusUserId: user.id,
+			curiusUsername: user.userLink,
+			firstName: user.firstName,
+			lastName: user.lastName,
+		});
+
+		return { curiusUserId: user.id, curiusUsername: user.userLink };
+	},
+});
+
+/**
+ * Charge the caller's Curius-connect budget. Split out because rate limiting
+ * needs a mutation context and `connect` is an action.
+ */
+export const consumeConnectBudget = internalMutation({
+	args: { userId: v.id("users") },
+	handler: async (ctx, args) => {
+		await rateLimiter.limit(ctx, "curiusConnect", {
+			key: args.userId,
+			throws: true,
+		});
 	},
 });
 

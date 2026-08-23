@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import type { Id } from "./_generated/dataModel";
 
-import { api } from "./_generated/api";
+import { api, internal } from "./_generated/api";
 import schema from "./schema";
 
 const modules = import.meta.glob("./**/!(*.test).*s");
@@ -30,14 +30,42 @@ async function seedUser(
 	);
 }
 
+/**
+ * Persist a verified Curius connection. `curius.connect` is an action that
+ * calls curius.app before writing, which convex-test cannot exercise without
+ * network, so tests drive the internal mutation it delegates to. Identity is
+ * passed explicitly here exactly as the action passes what Curius returned.
+ */
+async function connectAs(
+	t: ReturnType<typeof convexTest>,
+	userId: Id<"users">,
+	fields: {
+		token: string;
+		tokenExpiresAt?: number;
+		curiusUserId: string;
+		curiusUsername: string;
+		firstName?: string;
+		lastName?: string;
+	}
+) {
+	return await t.mutation(internal.curius.setCredentialsInternal, {
+		userId,
+		token: fields.token,
+		tokenExpiresAt: fields.tokenExpiresAt,
+		curiusUserId: fields.curiusUserId,
+		curiusUsername: fields.curiusUsername,
+		firstName: fields.firstName ?? "Test",
+		lastName: fields.lastName ?? "User",
+	});
+}
+
 describe("curius credentials", () => {
 	it("setCredentials inserts a row and self-maps the user", async () => {
 		const t = convexTest(schema, modules);
 		const authId = "auth_user_1";
 		const userId = await seedUser(t, { authId });
-		const asUser = t.withIdentity({ subject: authId });
 
-		await asUser.mutation(api.curius.setCredentials, {
+		await connectAs(t, userId, {
 			token: "jwt-1",
 			curiusUserId: "6361",
 			curiusUsername: "agus",
@@ -64,17 +92,16 @@ describe("curius credentials", () => {
 	it("setCredentials overwrites on re-run without duplicating rows", async () => {
 		const t = convexTest(schema, modules);
 		const authId = "auth_user_1";
-		await seedUser(t, { authId });
-		const asUser = t.withIdentity({ subject: authId });
+		const userId = await seedUser(t, { authId });
 
-		await asUser.mutation(api.curius.setCredentials, {
+		await connectAs(t, userId, {
 			token: "jwt-1",
 			curiusUserId: "6361",
 			curiusUsername: "agus",
 			firstName: "A",
 			lastName: "C",
 		});
-		await asUser.mutation(api.curius.setCredentials, {
+		await connectAs(t, userId, {
 			token: "jwt-2-rotated",
 			curiusUserId: "6361",
 			curiusUsername: "agus",
@@ -92,10 +119,10 @@ describe("curius credentials", () => {
 	it("disconnect removes the credentials row but keeps the mapping", async () => {
 		const t = convexTest(schema, modules);
 		const authId = "auth_user_1";
-		await seedUser(t, { authId });
+		const userId = await seedUser(t, { authId });
 		const asUser = t.withIdentity({ subject: authId });
 
-		await asUser.mutation(api.curius.setCredentials, {
+		await connectAs(t, userId, {
 			token: "jwt-1",
 			curiusUserId: "6361",
 			curiusUsername: "agus",
@@ -129,10 +156,10 @@ describe("curius credentials", () => {
 	it("getConnectionStatus returns connected details after setCredentials", async () => {
 		const t = convexTest(schema, modules);
 		const authId = "auth_user_1";
-		await seedUser(t, { authId });
+		const userId = await seedUser(t, { authId });
 		const asUser = t.withIdentity({ subject: authId });
 
-		await asUser.mutation(api.curius.setCredentials, {
+		await connectAs(t, userId, {
 			token: "jwt-1",
 			curiusUserId: "6361",
 			curiusUsername: "agus",
@@ -211,10 +238,10 @@ describe("curius credentials", () => {
 	it("getCredentialsForExtension returns token + curiusUserId", async () => {
 		const t = convexTest(schema, modules);
 		const authId = "auth_user_1";
-		await seedUser(t, { authId });
+		const userId = await seedUser(t, { authId });
 		const asUser = t.withIdentity({ subject: authId });
 
-		await asUser.mutation(api.curius.setCredentials, {
+		await connectAs(t, userId, {
 			token: "jwt-1",
 			curiusUserId: "6361",
 			curiusUsername: "agus",
@@ -246,15 +273,91 @@ describe("curius credentials", () => {
 			/Authentication required/
 		);
 
+		await expect(t.action(api.curius.connect, { token: "x" })).rejects.toThrow(
+			/Authentication required/
+		);
+	});
+});
+
+describe("curius identity mapping", () => {
+	it("exposes no client-callable identity write", async () => {
+		// The mapping decides whose Gloss profile a Curius author links to in
+		// every other user's bridge feed. If a caller could name the Curius id
+		// themselves, any authenticated user could claim any Curius identity
+		// and have that person's highlights attributed to them. The only public
+		// entry point is `connect`, which takes a token and nothing else, and
+		// reads the identity back from what Curius says about that token.
+		const t = convexTest(schema, modules);
+		const authId = "auth_attacker";
+		await seedUser(t, { authId });
+		const asUser = t.withIdentity({ subject: authId });
+
+		const removed = (api.curius as unknown as Record<string, never>)
+			.setCredentials;
+
 		await expect(
-			t.mutation(api.curius.setCredentials, {
-				token: "x",
-				curiusUserId: "x",
-				curiusUsername: "x",
-				firstName: "x",
-				lastName: "x",
+			asUser.mutation(removed, {
+				token: "stolen-or-forged",
+				curiusUserId: "6361",
+				curiusUsername: "agus",
+				firstName: "Agustín",
+				lastName: "Covarrubias",
 			})
-		).rejects.toThrow(/Authentication required/);
+		).rejects.toThrow(/no such export/);
+
+		const mappings = await t.run(async (ctx) =>
+			ctx.db.query("curiusUserMappings").collect()
+		);
+		expect(mappings).toHaveLength(0);
+	});
+
+	it("lets a verified connect reclaim a mapping another account holds", async () => {
+		// Reaching setCredentialsInternal requires a token curius.app accepted
+		// for this exact id, so a later connect legitimately takes the mapping.
+		const t = convexTest(schema, modules);
+		const firstId = await seedUser(t, { authId: "auth_first" });
+		const secondId = await seedUser(t, { authId: "auth_second" });
+
+		await connectAs(t, firstId, {
+			token: "jwt-first",
+			curiusUserId: "6361",
+			curiusUsername: "agus",
+		});
+		await connectAs(t, secondId, {
+			token: "jwt-second",
+			curiusUserId: "6361",
+			curiusUsername: "agus",
+		});
+
+		const mappings = await t.run(async (ctx) =>
+			ctx.db.query("curiusUserMappings").collect()
+		);
+		expect(mappings).toHaveLength(1);
+		expect(mappings[0]?.glossUserId).toBe(secondId);
+	});
+
+	it("keeps each account's credentials separate", async () => {
+		const t = convexTest(schema, modules);
+		const firstId = await seedUser(t, { authId: "auth_first" });
+		const secondId = await seedUser(t, { authId: "auth_second" });
+
+		await connectAs(t, firstId, {
+			token: "jwt-first",
+			curiusUserId: "1111",
+			curiusUsername: "one",
+		});
+		await connectAs(t, secondId, {
+			token: "jwt-second",
+			curiusUserId: "2222",
+			curiusUsername: "two",
+		});
+
+		const creds = await t.run(async (ctx) =>
+			ctx.db.query("curiusCredentials").collect()
+		);
+		expect(creds).toHaveLength(2);
+		expect(creds.find((c) => c.userId === firstId)?.token).toBe("jwt-first");
+		expect(creds.find((c) => c.userId === secondId)?.token).toBe("jwt-second");
 	});
 });
 
@@ -265,7 +368,7 @@ describe("curius import", () => {
 		const userId = await seedUser(t, { authId });
 		const asUser = t.withIdentity({ subject: authId });
 
-		await asUser.mutation(api.curius.setCredentials, {
+		await connectAs(t, userId, {
 			token: "jwt-1",
 			curiusUserId: "6361",
 			curiusUsername: "agus",
@@ -616,7 +719,7 @@ describe("curius import privacy and per-user isolation", () => {
 			highlightsVisibility: options.highlightsVisibility,
 		});
 		const asUser = t.withIdentity({ subject: authId });
-		await asUser.mutation(api.curius.setCredentials, {
+		await connectAs(t, userId, {
 			token: `jwt-${authId}`,
 			curiusUserId: options.curiusUserId ?? "6361",
 			curiusUsername: "agus",
