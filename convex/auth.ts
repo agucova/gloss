@@ -17,7 +17,17 @@ import betterAuthSchema from "./betterAuth/schema";
 import { cascadeDeleteUser } from "./lib/cascade";
 import { rateLimiter } from "./lib/ratelimit";
 
-const siteUrl = process.env.SITE_URL!;
+// Better-Auth's CORS origin and the base for every redirect it issues.
+// A deployment without it cannot serve a single sign-in, so fail at module
+// load with a message that names the fix rather than surfacing a confusing
+// undefined-origin rejection later.
+const siteUrl = process.env.SITE_URL;
+if (!siteUrl) {
+	throw new Error(
+		"SITE_URL is not set on this Convex deployment. " +
+			"Set it with `bunx convex env set SITE_URL <web app origin>`."
+	);
+}
 
 // Extension origin(s) Better-Auth should accept once the extension starts
 // making authenticated API calls. Set via
@@ -27,9 +37,10 @@ const extensionOrigins = (process.env.EXTENSION_ORIGINS ?? "")
 	.map((o) => o.trim())
 	.filter(Boolean);
 
-// biome-ignore lint/suspicious/noExplicitAny: AuthFunctions typing depends on
-// the regenerated _generated/api.d.ts, which only stabilizes after convex dev
-// reprocesses this file; a narrow cast keeps the initial build clean.
+// AuthFunctions typing depends on the regenerated _generated/api.d.ts, which
+// only stabilizes after convex dev reprocesses this file; a narrow cast keeps
+// the initial build clean.
+// oxlint-disable-next-line typescript-eslint/no-explicit-any
 const authFunctions: AuthFunctions = internal.auth as any;
 
 export const authComponent = createClient<DataModel, typeof betterAuthSchema>(
@@ -98,12 +109,27 @@ export const authComponent = createClient<DataModel, typeof betterAuthSchema>(
 // `authFunctions: internal.auth` resolves to these.
 export const { onCreate, onUpdate, onDelete } = authComponent.triggersApi();
 
+/**
+ * Which sign-in methods the deployment is actually provisioned for. A
+ * provider Better-Auth never registered answers `/sign-in/social` with
+ * `404 PROVIDER_NOT_FOUND`, so any client that renders its button
+ * unconditionally offers the user a dead end. These predicates are the
+ * single source of truth: `createAuthOptions` builds the real providers
+ * from them, and `getAuthCapabilities` reports them to clients so the UI
+ * only ever offers what the backend can serve.
+ */
+const isGoogleConfigured = () =>
+	Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
+const isAppleConfigured = () =>
+	Boolean(process.env.APPLE_CLIENT_ID && process.env.APPLE_CLIENT_SECRET);
+const isMagicLinkConfigured = () => Boolean(process.env.RESEND_API_KEY);
+
 export const createAuthOptions = (
 	ctx: GenericCtx<DataModel>
 ): BetterAuthOptions => {
 	const socialProviders: Record<string, object> = {};
 
-	if (process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET) {
+	if (isGoogleConfigured()) {
 		socialProviders.google = {
 			clientId: process.env.GOOGLE_CLIENT_ID,
 			clientSecret: process.env.GOOGLE_CLIENT_SECRET,
@@ -111,7 +137,7 @@ export const createAuthOptions = (
 		};
 	}
 
-	if (process.env.APPLE_CLIENT_ID && process.env.APPLE_CLIENT_SECRET) {
+	if (isAppleConfigured()) {
 		socialProviders.apple = {
 			clientId: process.env.APPLE_CLIENT_ID,
 			clientSecret: process.env.APPLE_CLIENT_SECRET,
@@ -125,7 +151,7 @@ export const createAuthOptions = (
 		admin(),
 	];
 
-	if (process.env.RESEND_API_KEY) {
+	if (isMagicLinkConfigured()) {
 		plugins.push(
 			magicLink({
 				sendMagicLink: async ({ email, url }) => {
@@ -237,4 +263,23 @@ export const getCurrentUser = query({
 	handler: async (ctx) => {
 		return authComponent.getAuthUser(ctx);
 	},
+});
+
+/**
+ * Sign-in methods this deployment can actually serve. Public on purpose —
+ * it is read by the unauthenticated /login route, and it discloses only
+ * which auth buttons to draw, never any credential.
+ *
+ * Passkey is always available: the plugin is registered unconditionally
+ * and needs no deployment-level secret, only a credential the user has
+ * already registered on their device.
+ */
+export const getAuthCapabilities = query({
+	args: {},
+	handler: () => ({
+		google: isGoogleConfigured(),
+		apple: isAppleConfigured(),
+		magicLink: isMagicLinkConfigured(),
+		passkey: true,
+	}),
 });

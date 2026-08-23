@@ -1,5 +1,7 @@
+import { api } from "@convex/_generated/api";
 import { useForm } from "@tanstack/react-form";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { useQuery } from "convex/react";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { toast } from "sonner";
 import z from "zod";
@@ -46,6 +48,12 @@ function RouteComponent() {
 	const error = urlParams.get("error");
 	const returnTo = sanitizeReturnTo(urlParams.get("returnTo"));
 	const { data: session, isPending } = authClient.useSession();
+	// Which sign-in methods this deployment is provisioned for. A provider
+	// without credentials is not registered server-side and answers
+	// `/sign-in/social` with 404, so offering its button would hand the user
+	// a dead end on their very first action. `undefined` while the query is
+	// in flight; treat that as "not yet known" and withhold the buttons.
+	const authCapabilities = useQuery(api.auth.getAuthCapabilities);
 	const [magicLinkSent, setMagicLinkSent] = useState(false);
 	const [socialLoading, setSocialLoading] = useState<string | null>(null);
 	const [passkeyLoading, setPasskeyLoading] = useState(false);
@@ -173,53 +181,65 @@ function RouteComponent() {
 					</p>
 				</div>
 
-				{/* Social Login Buttons */}
-				<div className="space-y-3">
-					<Button
-						className="h-10 w-full gap-3 rounded-lg text-sm font-normal"
-						disabled={socialLoading !== null}
-						onClick={() => handleSocialLogin("google")}
-						type="button"
-						variant="outline"
-					>
-						{socialLoading === "google" ? (
-							<Loader className="size-4" inline />
-						) : (
-							<GoogleIcon className="size-4" />
+				{/* Social Login Buttons — only those the backend can serve */}
+				{(authCapabilities?.google || authCapabilities?.apple) && (
+					<div className="space-y-3">
+						{authCapabilities.google && (
+							<Button
+								className="h-10 w-full gap-3 rounded-lg text-sm font-normal"
+								disabled={socialLoading !== null}
+								onClick={() => handleSocialLogin("google")}
+								type="button"
+								variant="outline"
+							>
+								{socialLoading === "google" ? (
+									<Loader className="size-4" inline />
+								) : (
+									<GoogleIcon className="size-4" />
+								)}
+								Continue with Google
+							</Button>
 						)}
-						Continue with Google
-					</Button>
-					<Button
-						className="h-10 w-full gap-3 rounded-lg text-sm font-normal"
-						disabled={socialLoading !== null}
-						onClick={() => handleSocialLogin("apple")}
-						type="button"
-						variant="outline"
-					>
-						{socialLoading === "apple" ? (
-							<Loader className="size-4" inline />
-						) : (
-							<AppleIcon className="size-4" />
+						{authCapabilities.apple && (
+							<Button
+								className="h-10 w-full gap-3 rounded-lg text-sm font-normal"
+								disabled={socialLoading !== null}
+								onClick={() => handleSocialLogin("apple")}
+								type="button"
+								variant="outline"
+							>
+								{socialLoading === "apple" ? (
+									<Loader className="size-4" inline />
+								) : (
+									<AppleIcon className="size-4" />
+								)}
+								Continue with Apple
+							</Button>
 						)}
-						Continue with Apple
-					</Button>
-				</div>
+					</div>
+				)}
 
-				{/* Divider */}
-				<div className="relative my-8">
-					<div className="absolute inset-0 flex items-center">
-						<span className="w-full border-t border-border" />
+				{/* Divider — only meaningful when something sits above it */}
+				{(authCapabilities?.google || authCapabilities?.apple) && (
+					<div className="relative my-8">
+						<div className="absolute inset-0 flex items-center">
+							<span className="w-full border-t border-border" />
+						</div>
+						<div className="relative flex justify-center text-xs">
+							<span className="bg-background px-3 text-muted-foreground">
+								or
+							</span>
+						</div>
 					</div>
-					<div className="relative flex justify-center text-xs">
-						<span className="bg-background px-3 text-muted-foreground">or</span>
-					</div>
-				</div>
+				)}
 
 				{/* Magic Link Form */}
-				<MagicLinkForm
-					callbackURL={callbackURL}
-					onSuccess={() => setMagicLinkSent(true)}
-				/>
+				{authCapabilities?.magicLink && (
+					<MagicLinkForm
+						callbackURL={callbackURL}
+						onSuccess={() => setMagicLinkSent(true)}
+					/>
+				)}
 
 				{/* Passkey Login */}
 				<div className="mt-6 border-t border-border pt-6">
