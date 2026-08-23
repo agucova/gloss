@@ -10,37 +10,46 @@ export function PasskeyPrompt() {
 	const { data: session } = authClient.useSession();
 	const [visible, setVisible] = useState(false);
 	const [isAdding, setIsAdding] = useState(false);
+	// Depend on the user id rather than the session object: `useSession`
+	// returns a fresh object on every poll, so keying the effect on it
+	// re-runs the passkey lookup and stacks a new reveal timer each time.
+	const userId = session?.user?.id;
 
 	useEffect(() => {
-		if (!session?.user) {
+		if (!userId) {
 			setVisible(false);
 			return;
 		}
 
-		// Check if user has dismissed the prompt
-		const dismissed = localStorage.getItem(PASSKEY_PROMPT_DISMISSED_KEY);
-		if (dismissed) {
+		if (localStorage.getItem(PASSKEY_PROMPT_DISMISSED_KEY)) {
 			return;
 		}
 
-		// Check if user already has a passkey
-		const checkPasskeys = async () => {
+		// Both the in-flight lookup and the reveal timer have to be
+		// cancellable: the effect re-runs on sign-out and on user change, and
+		// a timer that outlives either would surface the prompt over a page
+		// that no longer has a session to add a passkey to.
+		let cancelled = false;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+
+		void (async () => {
 			try {
 				const result = await authClient.passkey.listUserPasskeys();
-				if (result?.data && result.data.length > 0) {
-					// User already has passkeys, don't show prompt
-					return;
-				}
-				// Show prompt after a short delay for better UX
-				const timer = setTimeout(() => setVisible(true), 1500);
-				return () => clearTimeout(timer);
+				if (cancelled) return;
+				// Someone who already has a passkey has nothing to be prompted about.
+				if (result?.data && result.data.length > 0) return;
+				timer = setTimeout(() => setVisible(true), 1500);
 			} catch {
-				// If we can't check passkeys, don't show the prompt
+				// A failed lookup is not evidence the user needs a passkey, so
+				// stay silent rather than prompting on incomplete information.
 			}
-		};
+		})();
 
-		checkPasskeys();
-	}, [session?.user]);
+		return () => {
+			cancelled = true;
+			if (timer !== undefined) clearTimeout(timer);
+		};
+	}, [userId]);
 
 	const handleAddPasskey = async () => {
 		setIsAdding(true);
@@ -73,19 +82,35 @@ export function PasskeyPrompt() {
 		setVisible(false);
 	};
 
+	useEffect(() => {
+		if (!visible) return;
+		const onKeyDown = (event: KeyboardEvent) => {
+			if (event.key === "Escape") handleDismiss();
+		};
+		window.addEventListener("keydown", onKeyDown);
+		return () => window.removeEventListener("keydown", onKeyDown);
+	}, [visible]);
+
 	if (!visible) {
 		return null;
 	}
 
 	return (
-		<div className="fixed right-4 bottom-4 left-4 z-50 mx-auto max-w-sm animate-in duration-300 fade-in slide-in-from-bottom-4 sm:left-auto">
+		<div
+			aria-labelledby="passkey-prompt-title"
+			className="fixed right-4 bottom-4 left-4 z-50 mx-auto max-w-sm animate-in duration-300 fade-in slide-in-from-bottom-4 sm:left-auto"
+			role="dialog"
+		>
 			<div className="rounded-xl border border-border bg-background p-4 shadow-lg">
 				<div className="flex items-start gap-3">
 					<div className="flex size-10 shrink-0 items-center justify-center rounded-full bg-muted">
 						<KeyIcon className="size-5 text-muted-foreground" />
 					</div>
 					<div className="flex-1">
-						<h3 className="text-sm font-medium text-foreground">
+						<h3
+							className="text-sm font-medium text-foreground"
+							id="passkey-prompt-title"
+						>
 							Add a passkey for faster login
 						</h3>
 						<p className="mt-1 text-xs leading-relaxed text-muted-foreground">
@@ -108,12 +133,12 @@ export function PasskeyPrompt() {
 								size="sm"
 								variant="ghost"
 							>
-								Maybe later
+								Don't ask again
 							</Button>
 						</div>
 					</div>
 					<button
-						aria-label="Dismiss"
+						aria-label="Dismiss and don't ask again"
 						className="text-muted-foreground transition-colors hover:text-foreground"
 						onClick={handleDismiss}
 						type="button"
