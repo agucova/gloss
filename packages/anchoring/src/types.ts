@@ -3,6 +3,8 @@
  * @see https://www.w3.org/TR/annotation-model/#selectors
  */
 
+import type { TextIndex } from "./utils/text";
+
 // ============================================================================
 // Selector Types
 // ============================================================================
@@ -102,6 +104,16 @@ export interface AnchorOptions {
 	maxFuzzyErrors?: number;
 	/** Position hint for faster fuzzy search */
 	positionHint?: number;
+	/**
+	 * Text snapshot of `root` to search, shared across a batch of anchor calls.
+	 *
+	 * Anchoring a selector by quote or fuzzy match scans the root's whole text,
+	 * so anchoring N selectors one at a time extracts and normalizes the
+	 * document N times. Callers anchoring a batch against an unchanged DOM
+	 * build one index (`buildTextIndex`) and pass it to every call. When
+	 * omitted, each call builds what it needs on demand.
+	 */
+	textIndex?: TextIndex;
 }
 
 // ============================================================================

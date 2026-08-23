@@ -15,6 +15,7 @@ import type {
 import { fuzzySearchWithContext, recommendedMaxErrors } from "./utils/fuzzy";
 import {
 	type OffsetMapping,
+	buildTextIndex,
 	extractText,
 	getTextOffset,
 	nodeAtOffset,
@@ -212,17 +213,20 @@ function validateQuote(range: Range, expectedText: string): boolean {
  * Returns true/false for context match/mismatch.
  *
  * Uses normalized substring containment — no fuzzy matching, negligible cost.
+ *
+ * @param fullText - The root's raw text, supplied by the caller so a batch of
+ * anchor calls extracts it once
  */
 function quickContextMatch(
 	root: Element,
 	range: Range,
-	quote: TextQuoteSelector
+	quote: TextQuoteSelector,
+	fullText: string
 ): boolean | null {
 	if (!quote.prefix && !quote.suffix) {
 		return null; // No context stored — caller decides confidence
 	}
 
-	const fullText = extractText(root);
 	const startOffset = getTextOffset(
 		root,
 		range.startContainer,
@@ -289,15 +293,35 @@ export function anchor(
 	selector: AnnotationSelector,
 	options: AnchorOptions = {}
 ): AnchorResult | null {
-	const { root = document.body, maxFuzzyErrors, positionHint } = options;
+	const {
+		root = document.body,
+		maxFuzzyErrors,
+		positionHint,
+		textIndex,
+	} = options;
 	const expectedText = selector.quote.exact;
+
+	// Text access is deferred and memoized so a selector that anchors by XPath
+	// or offset never scans the document, and one that falls through scans it
+	// once. A caller-supplied index short-circuits both steps.
+	let rawText: string | undefined;
+	let mapping: OffsetMapping | undefined;
+	const getRawText = (): string =>
+		(rawText ??= textIndex?.rawText ?? extractText(root));
+	const getMapping = (): OffsetMapping =>
+		(mapping ??= textIndex?.mapping ?? normalizeWithMap(getRawText()));
 
 	// Strategy 1: RangeSelector (XPath-based). Skipped for selectors without
 	// DOM context (e.g., Curius-imported highlights).
 	if (selector.range) {
 		const rangeResult = tryRangeSelector(selector.range, root);
 		if (rangeResult && validateQuote(rangeResult, expectedText)) {
-			const ctx = quickContextMatch(root, rangeResult, selector.quote);
+			const ctx = quickContextMatch(
+				root,
+				rangeResult,
+				selector.quote,
+				getRawText()
+			);
 			if (ctx === true) {
 				return { range: rangeResult, method: "range", confidence: 1.0 };
 			}
@@ -314,7 +338,12 @@ export function anchor(
 	if (selector.position) {
 		const positionResult = tryPositionSelector(selector.position, root);
 		if (positionResult && validateQuote(positionResult, expectedText)) {
-			const ctx = quickContextMatch(root, positionResult, selector.quote);
+			const ctx = quickContextMatch(
+				root,
+				positionResult,
+				selector.quote,
+				getRawText()
+			);
 			if (ctx === true) {
 				return { range: positionResult, method: "position", confidence: 1.0 };
 			}
@@ -325,11 +354,10 @@ export function anchor(
 		}
 	}
 
-	// Pre-compute normalized text with offset mapping for quote-based strategies.
-	// This mapping allows searching in normalized space (whitespace collapsed)
-	// while correctly converting result indices back to raw DOM text offsets.
-	const rawText = extractText(root);
-	const mapped = normalizeWithMap(rawText);
+	// Quote-based strategies search normalized space (whitespace collapsed) and
+	// convert the indices they find back to raw DOM text offsets through the
+	// mapping.
+	const mapped = getMapping();
 
 	// Strategy 3: TextQuoteSelector (exact match, uses context natively)
 	const quoteResult = tryQuoteSelectorExact(selector.quote, root, mapped);
@@ -367,6 +395,11 @@ export function anchor(
  * Anchor multiple selectors in batch.
  * Returns a Map of ID to AnchorResult (or null for failed anchors).
  *
+ * The batch shares one text snapshot of the root, so the document is
+ * extracted and normalized once rather than once per selector. Anchoring
+ * reads the DOM without changing its text, so the snapshot stays accurate
+ * for every selector in the batch.
+ *
  * @param selectors - Map or array of [id, selector] pairs
  * @param options - Optional configuration
  */
@@ -377,8 +410,15 @@ export function anchorAll(
 	const results = new Map<string, AnchorResult | null>();
 	const entries = selectors instanceof Map ? selectors.entries() : selectors;
 
+	const root = options.root ?? document.body;
+	const batchOptions: AnchorOptions = {
+		...options,
+		root,
+		textIndex: options.textIndex ?? buildTextIndex(root),
+	};
+
 	for (const [id, selector] of entries) {
-		results.set(id, anchor(selector, options));
+		results.set(id, anchor(selector, batchOptions));
 	}
 
 	return results;

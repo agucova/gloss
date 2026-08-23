@@ -20,7 +20,7 @@ import { anchor } from "./anchor";
 import { describe, describeSelection } from "./describe";
 import { highlightRange, injectHighlightStyles } from "./highlight";
 import { DomMutationObserver } from "./observers/mutation";
-import { NavigationObserver } from "./observers/navigation";
+import { type TextIndex, buildTextIndex } from "./utils/text";
 
 /** Default highlight color (semi-transparent yellow) */
 const DEFAULT_COLOR = "rgba(255, 235, 59, 0.4)";
@@ -29,14 +29,33 @@ const DEFAULT_COLOR = "rgba(255, 235, 59, 0.4)";
 const DEFAULT_DEBOUNCE_MS = 100;
 
 /**
+ * Whether a live highlight has lost its DOM elements.
+ *
+ * Partial loss counts: once any `<mark>` is gone the highlight no longer
+ * covers its full text, and re-anchoring rebuilds it in one piece. Highlights
+ * that produced no elements at all (an empty range) are left alone — there is
+ * nothing to lose, and demoting them would retry them on every tick forever.
+ */
+function isDetached(active: ActiveHighlight): boolean {
+	return (
+		active.elements.length > 0 &&
+		active.elements.some((element) => !element.isConnected)
+	);
+}
+
+/**
  * High-level manager for highlight lifecycle in SPAs.
  *
  * Features:
  * - Add/remove highlights with automatic anchoring
  * - Create highlights from user selection
- * - Navigation detection (clears highlights on page change)
  * - DOM mutation watching (re-anchors orphaned highlights)
+ * - Recovery of highlights whose elements a re-render threw away
  * - Event callbacks for highlight interactions
+ *
+ * Navigation is the host application's concern: the manager can tear
+ * highlights down but has no way to fetch the next page's highlights, so the
+ * app detects navigation and calls `clear()` followed by `load()`.
  *
  * @example
  * ```typescript
@@ -75,7 +94,6 @@ export class HighlightManager {
 	private readonly pendingHighlights = new Map<string, Highlight>();
 
 	// Observers
-	private navigationObserver: NavigationObserver | null = null;
 	private mutationObserver: DomMutationObserver | null = null;
 	private isObserving = false;
 
@@ -111,52 +129,11 @@ export class HighlightManager {
 
 		if (!result) {
 			// Store as orphaned for later retry
-			this.orphaned.add(highlight.id);
-			this.pendingHighlights.set(highlight.id, highlight);
-			this.emitEvent({ type: "orphaned", highlightId: highlight.id });
+			this.markOrphaned(highlight);
 			return null;
 		}
 
-		// Apply highlight to DOM
-		const color = highlight.color ?? this.defaultColor;
-		const { elements, cleanup } = highlightRange(result.range, {
-			id: highlight.id,
-			color,
-			onClick: (event) =>
-				this.emitEvent({ type: "click", highlightId: highlight.id, event }),
-			onMouseEnter: (event) =>
-				this.emitEvent({
-					type: "mouseenter",
-					highlightId: highlight.id,
-					event,
-				}),
-			onMouseLeave: (event) =>
-				this.emitEvent({
-					type: "mouseleave",
-					highlightId: highlight.id,
-					event,
-				}),
-		});
-
-		// Store active highlight
-		const active: ActiveHighlight = {
-			highlight,
-			range: result.range,
-			elements,
-			method: result.method,
-			cleanup,
-		};
-
-		this.highlights.set(highlight.id, active);
-		this.orphaned.delete(highlight.id);
-		this.pendingHighlights.delete(highlight.id);
-
-		this.emitEvent({
-			type: "anchored",
-			highlightId: highlight.id,
-			method: result.method,
-		});
-
+		this.install(highlight, result);
 		return result;
 	}
 
@@ -254,7 +231,10 @@ export class HighlightManager {
 	// =========================================================================
 
 	/**
-	 * Start observing navigation and DOM mutations.
+	 * Start observing DOM mutations.
+	 *
+	 * Every debounced mutation tick runs `refresh()`, which is what keeps
+	 * highlights alive on pages that rewrite their content after load.
 	 */
 	observe(): void {
 		if (this.isObserving) {
@@ -265,16 +245,10 @@ export class HighlightManager {
 		// Inject default styles
 		injectHighlightStyles();
 
-		// Watch for navigation
-		this.navigationObserver = new NavigationObserver((url) => {
-			this.handleNavigation(url);
-		});
-		this.navigationObserver.start();
-
 		// Watch for DOM mutations
 		this.mutationObserver = new DomMutationObserver(
 			this.root,
-			() => this.handleMutation(),
+			() => this.refresh(),
 			{ debounceMs: this.debounceMs }
 		);
 		this.mutationObserver.start();
@@ -289,11 +263,32 @@ export class HighlightManager {
 		}
 		this.isObserving = false;
 
-		this.navigationObserver?.stop();
-		this.navigationObserver = null;
-
 		this.mutationObserver?.stop();
 		this.mutationObserver = null;
+	}
+
+	/**
+	 * Reconcile every highlight with the current DOM.
+	 *
+	 * Two things can happen between ticks: a re-render can throw away the
+	 * `<mark>` elements of a highlight the manager still considers live, and
+	 * content an orphan needs can appear. Both are handled here — detached
+	 * highlights are demoted to orphans, then every orphan is retried.
+	 *
+	 * Runs automatically on each debounced mutation tick while observing; call
+	 * it directly after changing the page in a way the observer cannot see.
+	 */
+	refresh(): void {
+		this.dropDetached();
+
+		if (this.orphaned.size === 0) {
+			return;
+		}
+
+		// One text snapshot serves the whole sweep. Installing a highlight
+		// splits text nodes but leaves the characters in them untouched, so the
+		// index stays accurate as orphans are restored one by one.
+		this.reanchorOrphaned(buildTextIndex(this.root));
 	}
 
 	/**
@@ -359,26 +354,92 @@ export class HighlightManager {
 	// =========================================================================
 
 	/**
-	 * Handle navigation events.
+	 * Wrap an anchored range in `<mark>` elements and record it as live.
 	 */
-	private handleNavigation(_url: string): void {
-		// Clear all highlights on navigation
-		// The extension should call load() again for the new page
-		this.clear();
+	private install(highlight: Highlight, result: AnchorResult): void {
+		const color = highlight.color ?? this.defaultColor;
+		const { elements, cleanup } = highlightRange(result.range, {
+			id: highlight.id,
+			color,
+			onClick: (event) =>
+				this.emitEvent({ type: "click", highlightId: highlight.id, event }),
+			onMouseEnter: (event) =>
+				this.emitEvent({
+					type: "mouseenter",
+					highlightId: highlight.id,
+					event,
+				}),
+			onMouseLeave: (event) =>
+				this.emitEvent({
+					type: "mouseleave",
+					highlightId: highlight.id,
+					event,
+				}),
+		});
+
+		const active: ActiveHighlight = {
+			highlight,
+			range: result.range,
+			elements,
+			method: result.method,
+			cleanup,
+		};
+
+		this.highlights.set(highlight.id, active);
+		this.orphaned.delete(highlight.id);
+		this.pendingHighlights.delete(highlight.id);
+
+		this.emitEvent({
+			type: "anchored",
+			highlightId: highlight.id,
+			method: result.method,
+		});
 	}
 
 	/**
-	 * Handle DOM mutation events.
+	 * Record a highlight as orphaned so later sweeps retry it.
 	 */
-	private handleMutation(): void {
-		// Try to re-anchor orphaned highlights
-		this.reanchorOrphaned();
+	private markOrphaned(highlight: Highlight): void {
+		this.orphaned.add(highlight.id);
+		this.pendingHighlights.set(highlight.id, highlight);
+		this.emitEvent({ type: "orphaned", highlightId: highlight.id });
 	}
 
 	/**
-	 * Try to re-anchor orphaned highlights.
+	 * Demote highlights whose `<mark>` elements have left the document.
+	 *
+	 * A framework that re-renders a subtree after we anchored into it discards
+	 * our elements silently: the highlight is invisible on screen yet still
+	 * recorded as live, so nothing would ever retry it and it stays lost for
+	 * the rest of the page view. Putting it back in the orphan set hands it to
+	 * the re-anchor sweep, which restores it against the new markup.
 	 */
-	private reanchorOrphaned(): void {
+	private dropDetached(): void {
+		const detached: ActiveHighlight[] = [];
+		for (const active of this.highlights.values()) {
+			if (isDetached(active)) {
+				detached.push(active);
+			}
+		}
+
+		for (const active of detached) {
+			// Unwraps whichever marks survive; ones already discarded with the old
+			// subtree have no parent left to restore and are skipped.
+			active.cleanup();
+			this.highlights.delete(active.highlight.id);
+			this.markOrphaned(active.highlight);
+		}
+	}
+
+	/**
+	 * Try to re-anchor orphaned highlights against a snapshot of the DOM.
+	 *
+	 * Every orphan searches the same `textIndex`. Letting each call build its
+	 * own would extract and normalize the entire document once per orphan, and
+	 * on a page that mutates continuously — ads, lazy images, infinite scroll —
+	 * that work lands on the main thread faster than the debounce can settle.
+	 */
+	private reanchorOrphaned(textIndex: TextIndex): void {
 		const orphanedIds = Array.from(this.orphaned);
 
 		for (const id of orphanedIds) {
@@ -388,13 +449,14 @@ export class HighlightManager {
 				continue;
 			}
 
-			// Try to anchor again
-			const result = anchor(highlight.selector, { root: this.root });
+			// Try to anchor again. install() clears the orphan bookkeeping, so a
+			// successful retry costs exactly one anchoring pass.
+			const result = anchor(highlight.selector, {
+				root: this.root,
+				textIndex,
+			});
 			if (result) {
-				// Remove from orphaned and add normally
-				this.orphaned.delete(id);
-				this.pendingHighlights.delete(id);
-				this.add(highlight);
+				this.install(highlight, result);
 			}
 		}
 	}

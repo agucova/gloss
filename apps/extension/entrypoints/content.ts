@@ -47,9 +47,27 @@ import {
 	sendMessage,
 } from "../utils/messages";
 import { initThemeFor } from "../utils/theme";
+import { normalizeUrl } from "../utils/url";
 
 // Storage key for user toggle state (persists manual toggle across pages)
 const ANNOTATIONS_TOGGLED_KEY = "glossAnnotationsToggled";
+
+/**
+ * Identity of the page a set of highlights belongs to.
+ *
+ * Highlights are stored and looked up under the normalized URL, so two hrefs
+ * that normalize alike resolve to the same highlights and a URL change between
+ * them needs no reload. Anything the backend considers a different page — a
+ * different path, or query parameters that carry meaning like `?v=` on a video
+ * — produces a different key and does trigger one.
+ */
+function pageKey(href: string): string {
+	try {
+		return normalizeUrl(href);
+	} catch {
+		return href;
+	}
+}
 
 async function loadAnnotationToggleState(): Promise<boolean | null> {
 	try {
@@ -406,29 +424,53 @@ export default defineContentScript({
 		// =====================================================================
 		// Navigation detection
 		// =====================================================================
+		//
+		// The content script owns navigation because it is the only layer that
+		// can refetch: HighlightManager can tear highlights down, but nothing
+		// in it can ask the background for the next page's data.
+		//
+		// Detection keys on the normalized URL (see `pageKey`) so the
+		// replaceState churn SPAs emit while staying on the same document —
+		// scroll position in the fragment, tracking parameters — never tears
+		// down highlights that are still anchored where they belong.
 
-		let lastUrl = location.href;
-		const navigationCheck = setInterval(() => {
-			if (location.href !== lastUrl) {
-				lastUrl = location.href;
-				console.log("[Gloss] URL changed, reloading highlights");
-				manager.clear();
-				resetDedupState();
-				appApi?.hidePopover();
-				appApi?.hidePanel();
-				setCommentSummary(null);
-				setAnnotationsVisible(false);
-				setHighlightCommentCounts(new Map());
+		let currentPageKey = pageKey(location.href);
 
-				void loadHighlights(manager).then(async (highlightIds) => {
-					if (highlightIds.length > 0) {
-						await loadCommentSummary(manager, highlightIds, appApi);
-					}
-					return undefined;
-				});
-				void loadCuriusBridge(manager);
-			}
-		}, 500);
+		const handleNavigation = () => {
+			const nextKey = pageKey(location.href);
+			if (nextKey === currentPageKey) return;
+			currentPageKey = nextKey;
+
+			console.log("[Gloss] Navigated to a new page, reloading highlights");
+			manager.clear();
+			resetDedupState();
+			appApi?.hidePopover();
+			appApi?.hidePanel();
+			setCommentSummary(null);
+			setAnnotationsVisible(false);
+			setHighlightCommentCounts(new Map());
+
+			void loadHighlights(manager).then(async (highlightIds) => {
+				if (highlightIds.length > 0) {
+					await loadCommentSummary(manager, highlightIds, appApi);
+				}
+				return undefined;
+			});
+			void loadCuriusBridge(manager);
+		};
+
+		// The Navigation API reports route changes as they commit, so the
+		// reload starts immediately instead of up to a poll late. It fires in
+		// the content script's isolated world too, unlike a patched
+		// `history.pushState`, which only ever sees our own calls.
+		const navigationApi = (window as unknown as { navigation?: EventTarget })
+			.navigation;
+		navigationApi?.addEventListener("navigatesuccess", handleNavigation);
+
+		// Fallback for browsers without the Navigation API, and for route
+		// changes it does not surface. Comparing keys makes a redundant check
+		// free, so polling alongside the listener costs nothing.
+		const navigationCheck = setInterval(handleNavigation, 500);
 
 		// =====================================================================
 		// Web ↔ extension bridge (for the settings page to control Curius)
@@ -503,6 +545,7 @@ export default defineContentScript({
 		ctx.onInvalidated(() => {
 			console.log("[Gloss] Content script invalidated, cleaning up");
 			clearInterval(navigationCheck);
+			navigationApi?.removeEventListener("navigatesuccess", handleNavigation);
 			document.removeEventListener("mouseup", handleMouseUp);
 			window.removeEventListener("message", handleWebMessage);
 			disposeTheme();

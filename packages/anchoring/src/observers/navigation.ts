@@ -12,6 +12,17 @@ export type NavigationCallback = (url: string) => void;
  * 1. Modern Navigation API (Chrome 102+)
  * 2. History API interception (pushState, replaceState)
  * 3. popstate event for back/forward
+ *
+ * Strategy 2 only sees calls made from the same JavaScript realm. A content
+ * script runs in an isolated world with its own `history` object, so patching
+ * it there never intercepts the page's own route changes — extensions need
+ * strategy 1 or their own polling for that.
+ *
+ * Note that `replaceState` fires this observer as readily as `pushState`,
+ * including the scroll-position and query-parameter updates SPAs emit while
+ * staying on the same document. Consumers that treat a callback as "the page
+ * changed" should compare URLs themselves at whatever granularity matters to
+ * them.
  */
 export class NavigationObserver {
 	private readonly callback: NavigationCallback;

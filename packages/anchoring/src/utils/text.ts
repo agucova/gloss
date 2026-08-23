@@ -359,3 +359,32 @@ export function normalizeWithMap(rawText: string): OffsetMapping {
 		},
 	};
 }
+
+/**
+ * A snapshot of a root's text prepared for quote and fuzzy matching.
+ *
+ * Building one walks every text node under the root and allocates a copy of
+ * the text plus a per-character offset map, so anchoring many selectors
+ * against an unchanged DOM should build a single index and share it instead
+ * of paying that cost per selector.
+ */
+export interface TextIndex {
+	/** Raw text of the root, exactly as `extractText` returns it */
+	rawText: string;
+	/** Normalized text plus the normalized→raw index conversion for `rawText` */
+	mapping: OffsetMapping;
+}
+
+/**
+ * Build a `TextIndex` for a root node.
+ *
+ * An index stays valid while only highlights change: wrapping a range in
+ * `<mark>` elements splits text nodes and unwrapping merges them back, but
+ * neither changes the characters the tree holds. Page content changes do
+ * invalidate it, so callers rebuild once per batch of work rather than
+ * caching across DOM updates.
+ */
+export function buildTextIndex(root: Node): TextIndex {
+	const rawText = extractText(root);
+	return { rawText, mapping: normalizeWithMap(rawText) };
+}
