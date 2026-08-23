@@ -18,7 +18,8 @@
 	"globals": {
 		"defineBackground": "readonly",
 		"defineContentScript": "readonly",
-		"browser": "readonly"
+		"browser": "readonly",
+		"chrome": "readonly"
 	},
 	"categories": {
 		"correctness": "error",
@@ -193,9 +194,24 @@
 	},
 	"overrides": [
 		{
+			// Tests assert on values they have just constructed, so `!` after an
+			// index/find is an assertion about the fixture, not a claim about
+			// production data. Enforcing it here only produces noise.
 			"files": ["**/*.{test,spec}.{ts,tsx,js,jsx}", "**/__tests__/**/*"],
 			"rules": {
-				"typescript/no-explicit-any": "off"
+				"typescript/no-explicit-any": "off",
+				"typescript/no-non-null-assertion": "off"
+			}
+		},
+		{
+			// Playwright fixtures are `async ({ deps }, use) => {}`. oxlint reads
+			// the `use` parameter as a React hook call inside an async function
+			// and flags rules-of-hooks; the empty-pattern form is also required
+			// by Playwright for fixtures that take no dependencies.
+			"files": ["e2e/**/*.{ts,tsx}"],
+			"rules": {
+				"react-hooks/rules-of-hooks": "off",
+				"no-empty-pattern": "off"
 			}
 		},
 		{
@@ -221,6 +237,7 @@
 		"**/.wrangler/**",
 		"**/.alchemy/**",
 		"**/.svelte-kit/**",
-		"**/convex/_generated/**"
+		"**/convex/_generated/**",
+		"**/convex/betterAuth/_generated/**"
 	]
 }

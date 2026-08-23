@@ -13,11 +13,11 @@
 		},
 		"check-types": {
 			"dependsOn": ["^check-types"],
-			"inputs": ["src/**/*.ts", "src/**/*.tsx", "tsconfig.json"]
+			"inputs": ["$TURBO_DEFAULT$", "tsconfig.json"]
 		},
 		"test": {
 			"dependsOn": ["^build"],
-			"inputs": ["src/**/*.ts", "src/**/*.tsx", "src/**/*.test.ts"],
+			"inputs": ["$TURBO_DEFAULT$"],
 			"cache": false
 		},
 		"dev": {
@@ -27,32 +27,6 @@
 		"dev:firefox": {
 			"cache": false,
 			"persistent": true
-		},
-		"db:push": {
-			"cache": false
-		},
-		"db:push:prod": {
-			"cache": false
-		},
-		"db:studio": {
-			"cache": false,
-			"persistent": true
-		},
-		"db:studio:prod": {
-			"cache": false,
-			"persistent": true
-		},
-		"db:migrate": {
-			"cache": false
-		},
-		"db:generate": {
-			"cache": false
-		},
-		"db:seed": {
-			"cache": false
-		},
-		"db:seed:prod": {
-			"cache": false
 		},
 		"deploy": {
 			"dependsOn": ["build"],

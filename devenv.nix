@@ -2,7 +2,7 @@
 
 {
   dotenv.enable = true;
-  
+
   # Core packages for development
   packages = with pkgs; [
     bun
@@ -22,52 +22,23 @@
     VITE_WEB_URL = "http://localhost:3001";
   };
 
-  # PostgreSQL service with pgvector for semantic search
-  services.postgres = {
-    enable = true;
-    listen_addresses = "127.0.0.1";
-    port = 5432;
-    extensions = extensions: [
-      extensions.pgvector
-    ];
-    initialDatabases = [
-      { name = "gloss"; }
-    ];
-    # Use trust auth for local development (no password needed)
-    settings = {
-      log_connections = true;
-      log_statement = "all";
-    };
-    initialScript = ''
-      CREATE USER postgres WITH SUPERUSER PASSWORD 'postgres';
-      GRANT ALL PRIVILEGES ON DATABASE gloss TO postgres;
-      -- Enable pgvector extension
-      \c gloss
-      CREATE EXTENSION IF NOT EXISTS vector;
-    '';
-  };
-
   # Scripts for common tasks
   scripts = {
     dev.exec = ''
-      echo "Starting Gloss (web :3001 + server :3000 + extension HMR :5555)..."
+      echo "Starting Gloss (convex dev + web :3001 + extension HMR :5555)..."
       echo "Extension output: apps/extension/.output/chrome-mv3-dev"
       echo ""
       bun run dev
     '';
 
-    dev-chrome.exec = ''
-      echo "Starting Gloss for Chrome..."
-      echo "Extension auto-loads with browser"
-      echo ""
-      bun run dev
+    dev-web.exec = ''
+      echo "Starting Gloss (convex dev + web :3001)..."
+      bun run dev:web
     '';
 
     dev-firefox.exec = ''
-      echo "Starting Gloss for Firefox..."
-      echo "Extension auto-loads with browser"
-      echo ""
-      bun run dev:firefox
+      echo "Starting Gloss extension for Firefox..."
+      bun run dev:ext:firefox
     '';
 
     build-ext.exec = ''
@@ -81,29 +52,21 @@
       bun run zip:ext
     '';
 
-    db-reset.exec = ''
-      echo "Resetting database..."
-      dropdb --if-exists gloss
-      createdb gloss
-      echo "Database reset. Running setup + schema push..."
-      bun run db:init
+    seed.exec = ''
+      echo "Seeding the linked Convex dev deployment..."
+      echo "(Requires ALLOW_DEV_MINT=true on the deployment.)"
+      bun run convex:seed
     '';
 
     setup.exec = ''
       echo "Installing dependencies..."
       bun install
       echo ""
-      echo "Setting up database (extensions + schema)..."
-      echo "(Make sure PostgreSQL is running: 'devenv up' in another terminal)"
+      echo "Linking a Convex dev deployment (writes .env.local)..."
+      bunx convex dev --once
       echo ""
-      bun run db:init
-      echo ""
-      echo "Setup complete! Run 'dev' to start all services."
-    '';
-
-    pg.exec = ''
-      echo "Starting PostgreSQL..."
-      devenv up postgres
+      echo "Next: copy .env.example to .env and fill in VITE_CONVEX_URL /"
+      echo "VITE_CONVEX_SITE_URL from .env.local, then run 'seed' and 'dev'."
     '';
   };
 
@@ -113,25 +76,18 @@
     echo "Gloss Development Environment"
     echo "=============================="
     echo ""
-    echo "First time? Run in separate terminals:"
-    echo "  1. devenv up    # Starts PostgreSQL"
-    echo "  2. setup        # Install deps + setup DB + push schema"
-    echo "  3. dev-chrome   # Start all services + open Chrome"
+    echo "First time?"
+    echo "  1. setup    # Install deps + link a Convex dev deployment"
+    echo "  2. seed     # Populate the deployment with sample data"
+    echo "  3. dev      # Convex watcher + web + extension"
     echo ""
     echo "Commands:"
-    echo "  dev-chrome  - All services + open Chrome"
-    echo "  dev-firefox - All services + open Firefox"
-    echo "  dev         - All services (no browser)"
-    echo "  setup       - Install deps + setup DB + push schema"
+    echo "  dev         - Convex watcher + web + extension"
+    echo "  dev-web     - Convex watcher + web only"
+    echo "  dev-firefox - Extension in Firefox"
     echo "  build-ext   - Build extension for production"
-    echo "  db-reset    - Drop and recreate database"
+    echo "  zip-ext     - Package extension for store upload"
+    echo "  seed        - Reseed the Convex dev deployment"
     echo ""
   '';
-
-  # Process management (optional - for running all services together)
-  processes = {
-    # Uncomment to auto-start servers when running `devenv up`
-    # web.exec = "bun run dev:web";
-    # server.exec = "bun run dev:server";
-  };
 }
