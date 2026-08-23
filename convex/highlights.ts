@@ -95,13 +95,23 @@ export const create = mutation({
 		const domain = extractDomain(normalizedUrl);
 		const searchContent = `${args.text} ${domain}`;
 
+		// The caller may name an audience explicitly, but when it doesn't the
+		// highlight has to land on the user's own `highlightsVisibility`
+		// setting — that field is what the settings page tells them their
+		// highlights are set to. The extension's CREATE_HIGHLIGHT path sends no
+		// visibility at all, so this is the branch that decides the audience
+		// for essentially every highlight made while browsing.
+		const user = await ctx.db.get(userId);
+		const visibility =
+			args.visibility ?? user?.highlightsVisibility ?? "friends";
+
 		const id = await ctx.db.insert("highlights", {
 			userId,
 			url: normalizedUrl,
 			urlHash,
 			selector: args.selector,
 			text: args.text,
-			visibility: args.visibility ?? "friends",
+			visibility,
 			searchContent,
 		});
 

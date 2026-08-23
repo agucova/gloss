@@ -128,27 +128,112 @@ describe("highlights", () => {
 		expect(comments).toHaveLength(0);
 	});
 
+	describe("default visibility", () => {
+		// The extension's CREATE_HIGHLIGHT path sends no visibility, so these
+		// cases decide the audience for essentially every highlight made
+		// while browsing.
+		async function createWithPreference(
+			preference: "private" | "friends" | "public" | undefined
+		) {
+			const t = setupTest();
+			const authId = "test_auth_default_visibility";
+			await t.run(async (ctx) => {
+				await ctx.db.insert("users", {
+					authId,
+					name: "Test User",
+					email: "test@example.com",
+					emailVerified: true,
+					highlightsVisibility: preference,
+				});
+			});
+
+			const asUser = t.withIdentity({
+				subject: authId,
+				name: "Test User",
+				email: "test@example.com",
+			});
+			await asUser.mutation(api.highlights.create, {
+				url: "https://example.com/article",
+				selector: QUOTE_ONLY,
+				text: "some highlighted text",
+			});
+
+			const rows = await t.run(async (ctx) =>
+				ctx.db.query("highlights").collect()
+			);
+			expect(rows).toHaveLength(1);
+			return { t, asUser, row: rows[0] };
+		}
+
+		it("falls back to the user's 'private' preference", async () => {
+			const { row } = await createWithPreference("private");
+			expect(row?.visibility).toBe("private");
+		});
+
+		it("falls back to the user's 'public' preference", async () => {
+			const { row } = await createWithPreference("public");
+			expect(row?.visibility).toBe("public");
+		});
+
+		it("falls back to 'friends' when no preference is stored", async () => {
+			const { row } = await createWithPreference(undefined);
+			expect(row?.visibility).toBe("friends");
+		});
+
+		it("lets an explicit argument override the preference", async () => {
+			const t = setupTest();
+			const authId = "test_auth_explicit_visibility";
+			await t.run(async (ctx) => {
+				await ctx.db.insert("users", {
+					authId,
+					name: "Test User",
+					email: "test@example.com",
+					emailVerified: true,
+					highlightsVisibility: "private",
+				});
+			});
+
+			const asUser = t.withIdentity({
+				subject: authId,
+				name: "Test User",
+				email: "test@example.com",
+			});
+			await asUser.mutation(api.highlights.create, {
+				url: "https://example.com/article",
+				selector: QUOTE_ONLY,
+				text: "some highlighted text",
+				visibility: "public",
+			});
+
+			const rows = await t.run(async (ctx) =>
+				ctx.db.query("highlights").collect()
+			);
+			expect(rows[0]?.visibility).toBe("public");
+		});
+	});
+
 	it("should filter highlights by visibility", async () => {
 		const t = setupTest();
 
 		// Create two users
 		const authId1 = "test_auth_user_1";
 		const authId2 = "test_auth_user_2";
-		const [userId1, userId2] = await t.run(async (ctx) => {
-			const u1 = await ctx.db.insert("users", {
+		// user1 only needs to exist so the identity resolves; the highlights
+		// under test all belong to user2.
+		const userId2 = await t.run(async (ctx) => {
+			await ctx.db.insert("users", {
 				authId: authId1,
 				name: "User 1",
 				email: "user1@example.com",
 				emailVerified: true,
 				highlightDisplayFilter: "anyone",
 			});
-			const u2 = await ctx.db.insert("users", {
+			return await ctx.db.insert("users", {
 				authId: authId2,
 				name: "User 2",
 				email: "user2@example.com",
 				emailVerified: true,
 			});
-			return [u1, u2];
 		});
 
 		// Create highlights: one public, one private
