@@ -1,14 +1,23 @@
 import { convexTest } from "convex-test";
 import { describe, expect, it } from "vitest";
 
+import type { Id } from "./_generated/dataModel";
+
 import { api } from "./_generated/api";
 import schema from "./schema";
 
 const modules = import.meta.glob("./**/!(*.test).*s");
 
+type Visibility = "private" | "friends" | "public";
+
 async function seedUser(
 	t: ReturnType<typeof convexTest>,
-	overrides: { authId: string; name?: string; email?: string }
+	overrides: {
+		authId: string;
+		name?: string;
+		email?: string;
+		highlightsVisibility?: Visibility;
+	}
 ) {
 	return await t.run(async (ctx) =>
 		ctx.db.insert("users", {
@@ -16,6 +25,7 @@ async function seedUser(
 			name: overrides.name ?? "Test User",
 			email: overrides.email ?? `${overrides.authId}@example.com`,
 			emailVerified: true,
+			highlightsVisibility: overrides.highlightsVisibility,
 		})
 	);
 }
@@ -576,5 +586,200 @@ describe("curius import", () => {
 		await expect(
 			t.mutation(api.curius.upsertMappings, { mappings: [] })
 		).rejects.toThrow(/Authentication required/);
+	});
+});
+
+/**
+ * The importer points at a user's whole Curius library unattended, so two
+ * properties have to hold: every row it writes lands in the audience that
+ * user chose for their own highlights, and two Gloss accounts pulling the
+ * same Curius library never write over each other.
+ */
+describe("curius import privacy and per-user isolation", () => {
+	const HIGHLIGHT_TEXT = "The first step is to decide what to work on.";
+
+	/**
+	 * Seed a user with the given highlight privacy preference and connect them
+	 * to Curius. `curiusUserId` defaults to a shared value so callers can model
+	 * one person migrating the same Curius account into two Gloss accounts.
+	 */
+	async function connectUser(
+		t: ReturnType<typeof convexTest>,
+		authId: string,
+		options: {
+			highlightsVisibility?: Visibility;
+			curiusUserId?: string;
+		} = {}
+	) {
+		const userId = await seedUser(t, {
+			authId,
+			highlightsVisibility: options.highlightsVisibility,
+		});
+		const asUser = t.withIdentity({ subject: authId });
+		await asUser.mutation(api.curius.setCredentials, {
+			token: `jwt-${authId}`,
+			curiusUserId: options.curiusUserId ?? "6361",
+			curiusUsername: "agus",
+			firstName: "Agus",
+			lastName: "Covarrubias",
+		});
+		return { userId, asUser };
+	}
+
+	/** One link with one highlight, optionally carrying a source audience. */
+	function chunkFor(externalId: string, visibility?: Visibility) {
+		return {
+			links: [
+				{
+					url: "https://paulgraham.com/greatwork.html",
+					title: "How to Do Great Work",
+					highlights: [
+						{
+							externalId,
+							rawHighlight: HIGHLIGHT_TEXT,
+							leftContext: "",
+							rightContext: "",
+							...(visibility ? { visibility } : {}),
+						},
+					],
+				},
+			],
+		};
+	}
+
+	async function highlightsOf(
+		t: ReturnType<typeof convexTest>,
+		userId: Id<"users">
+	) {
+		return await t.run((ctx) =>
+			ctx.db
+				.query("highlights")
+				.withIndex("by_userId", (q) => q.eq("userId", userId))
+				.collect()
+		);
+	}
+
+	it("imports at the user's 'private' highlightsVisibility", async () => {
+		const t = convexTest(schema, modules);
+		const { userId, asUser } = await connectUser(t, "auth_private", {
+			highlightsVisibility: "private",
+		});
+
+		await asUser.mutation(api.curius.importChunk, chunkFor("hl-private"));
+
+		const highlights = await highlightsOf(t, userId);
+		expect(highlights).toHaveLength(1);
+		expect(highlights[0]?.visibility).toBe("private");
+	});
+
+	it("imports at the user's 'public' highlightsVisibility", async () => {
+		const t = convexTest(schema, modules);
+		const { userId, asUser } = await connectUser(t, "auth_public", {
+			highlightsVisibility: "public",
+		});
+
+		await asUser.mutation(api.curius.importChunk, chunkFor("hl-public"));
+
+		const highlights = await highlightsOf(t, userId);
+		expect(highlights).toHaveLength(1);
+		expect(highlights[0]?.visibility).toBe("public");
+	});
+
+	it("falls back to 'friends' when highlightsVisibility is unset", async () => {
+		const t = convexTest(schema, modules);
+		const { userId, asUser } = await connectUser(t, "auth_unset");
+
+		// Sanity: this user genuinely has no stored preference, which is what
+		// `users.getSettings` and `highlights.create` both read as "friends".
+		const user = await t.run((ctx) => ctx.db.get(userId));
+		expect(user?.highlightsVisibility).toBeUndefined();
+
+		await asUser.mutation(api.curius.importChunk, chunkFor("hl-unset"));
+
+		const highlights = await highlightsOf(t, userId);
+		expect(highlights).toHaveLength(1);
+		expect(highlights[0]?.visibility).toBe("friends");
+	});
+
+	it("never widens past the preference when the source claims a wider audience", async () => {
+		const t = convexTest(schema, modules);
+		const { userId, asUser } = await connectUser(t, "auth_clamp_down", {
+			highlightsVisibility: "private",
+		});
+
+		await asUser.mutation(
+			api.curius.importChunk,
+			chunkFor("hl-clamped", "public")
+		);
+
+		const highlights = await highlightsOf(t, userId);
+		expect(highlights[0]?.visibility).toBe("private");
+	});
+
+	it("honors a source audience narrower than the preference", async () => {
+		const t = convexTest(schema, modules);
+		const { userId, asUser } = await connectUser(t, "auth_clamp_up", {
+			highlightsVisibility: "public",
+		});
+
+		await asUser.mutation(
+			api.curius.importChunk,
+			chunkFor("hl-narrowed", "private")
+		);
+
+		const highlights = await highlightsOf(t, userId);
+		expect(highlights[0]?.visibility).toBe("private");
+	});
+
+	it("gives each account its own row for a shared Curius externalId", async () => {
+		const t = convexTest(schema, modules);
+		// Same Curius account, two Gloss accounts, opposite privacy settings.
+		const first = await connectUser(t, "auth_first", {
+			highlightsVisibility: "private",
+		});
+		const second = await connectUser(t, "auth_second", {
+			highlightsVisibility: "public",
+		});
+
+		const firstResult = await first.asUser.mutation(
+			api.curius.importChunk,
+			chunkFor("shared-hl")
+		);
+		expect(firstResult.highlightsInserted).toBe(1);
+
+		const secondResult = await second.asUser.mutation(
+			api.curius.importChunk,
+			chunkFor("shared-hl")
+		);
+		expect(secondResult.highlightsInserted).toBe(1);
+
+		const firstRows = await highlightsOf(t, first.userId);
+		const secondRows = await highlightsOf(t, second.userId);
+		expect(firstRows).toHaveLength(1);
+		expect(secondRows).toHaveLength(1);
+		expect(firstRows[0]?._id).not.toBe(secondRows[0]?._id);
+		// Neither import touched the other's row: each kept the audience its
+		// own owner asked for.
+		expect(firstRows[0]?.visibility).toBe("private");
+		expect(secondRows[0]?.visibility).toBe("public");
+	});
+
+	it("still dedups when the same user re-imports an externalId", async () => {
+		const t = convexTest(schema, modules);
+		const { userId, asUser } = await connectUser(t, "auth_repeat");
+
+		const first = await asUser.mutation(
+			api.curius.importChunk,
+			chunkFor("hl-once")
+		);
+		expect(first.highlightsInserted).toBe(1);
+
+		const again = await asUser.mutation(
+			api.curius.importChunk,
+			chunkFor("hl-once")
+		);
+		expect(again.highlightsInserted).toBe(0);
+
+		expect(await highlightsOf(t, userId)).toHaveLength(1);
 	});
 });

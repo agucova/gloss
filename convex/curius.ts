@@ -264,9 +264,10 @@ async function getCredentialsRowOrThrow(ctx: MutationCtx) {
 
 /**
  * Begin an import run. Sets the status to "running" and zeroes counters.
- * Concurrent imports are allowed (dedup via `by_importSource_externalId`
- * makes them safe); this call always overwrites, which also sweeps any
- * previously-stalled "running" status left behind by a closed tab.
+ * Concurrent imports are allowed (dedup via
+ * `by_userId_importSource_externalId` makes them safe); this call always
+ * overwrites, which also sweeps any previously-stalled "running" status
+ * left behind by a closed tab.
  */
 export const startImport = mutation({
 	args: {},
@@ -337,16 +338,53 @@ export const failImport = mutation({
 	},
 });
 
+const visibilityValidator = v.union(
+	v.literal("private"),
+	v.literal("friends"),
+	v.literal("public")
+);
+
+type Visibility = "private" | "friends" | "public";
+
+/**
+ * Audience sizes, smallest first. Only used for ordering comparisons.
+ */
+const VISIBILITY_RANK: Record<Visibility, number> = {
+	private: 0,
+	friends: 1,
+	public: 2,
+};
+
+/**
+ * Pick whichever of two visibilities exposes a highlight to fewer people.
+ *
+ * An import runs unattended across a user's entire library, so when the
+ * source's idea of an audience and the user's own preference disagree we
+ * take the more private of the two. That makes importing monotone: it can
+ * shrink a highlight's audience but never widen it.
+ */
+function narrowerVisibility(a: Visibility, b: Visibility): Visibility {
+	return VISIBILITY_RANK[a] <= VISIBILITY_RANK[b] ? a : b;
+}
+
 /**
  * Input shape for one Curius highlight inside a chunk. Context fields are
  * required (empty strings allowed) so the TextQuoteSelector has a consistent
  * shape even when Curius returned no surrounding text.
+ *
+ * `visibility` carries a per-highlight audience from the source account.
+ * Curius exposes no privacy flag on links or highlights — every save is
+ * visible to the followers of a public profile — so callers omit it and the
+ * importing user's own preference decides. The field is optional so a client
+ * that does learn a per-highlight audience (a Curius API change, or a second
+ * import source) can start sending it without a coordinated backend change.
  */
 const importChunkHighlightValidator = v.object({
 	externalId: v.string(),
 	rawHighlight: v.string(),
 	leftContext: v.string(),
 	rightContext: v.string(),
+	visibility: v.optional(visibilityValidator),
 });
 
 const importChunkLinkValidator = v.object({
@@ -360,14 +398,16 @@ const importChunkLinkValidator = v.object({
 /**
  * Ingest a batch of Curius links + their highlights. Called repeatedly from
  * the extension during an import. The dedup keys `(userId, urlHash)` for
- * bookmarks and `(importSource: "curius", externalId)` for highlights make
- * this mutation idempotent — re-running the same chunk is a no-op beyond an
- * `updatedAt` bump.
+ * bookmarks and `(userId, importSource: "curius", externalId)` for
+ * highlights make this mutation idempotent — re-running the same chunk is a
+ * no-op beyond an `updatedAt` bump. Both keys are user-scoped, so two Gloss
+ * accounts importing the same Curius library end up with a row each.
  *
  * Bookmarks are **insert-if-absent**: native edits win. Highlights are
  * inserted with a quote-only W3C selector built from the Curius
- * text+context, visibility forced to "friends" (matches Curius's sharing
- * model), and `importSource`/`externalId`/`importedAt` set for dedup and
+ * text+context, an audience derived from the importing user's
+ * `highlightsVisibility` preference, and
+ * `importSource`/`externalId`/`importedAt` set for dedup and
  * bridge-vs-native resolution.
  */
 export const importChunk = mutation({
@@ -376,6 +416,14 @@ export const importChunk = mutation({
 	},
 	handler: async (ctx, args) => {
 		const { userId } = await requireAuth(ctx);
+		const user = await ctx.db.get(userId);
+		// `highlightsVisibility` answers "who can see my highlights". An
+		// imported highlight is one of the user's highlights, so the same
+		// answer governs here. An unset preference means "friends" everywhere
+		// else in the app (`users.getSettings` reports it, `highlights.create`
+		// writes it), and imports must not invent a third behavior.
+		const preferredVisibility: Visibility =
+			user?.highlightsVisibility ?? "friends";
 		const now = Date.now();
 		let bookmarksInserted = 0;
 		let highlightsInserted = 0;
@@ -416,8 +464,9 @@ export const importChunk = mutation({
 			for (const highlight of link.highlights) {
 				const existingHighlight = await ctx.db
 					.query("highlights")
-					.withIndex("by_importSource_externalId", (q) =>
+					.withIndex("by_userId_importSource_externalId", (q) =>
 						q
+							.eq("userId", userId)
 							.eq("importSource", "curius")
 							.eq("externalId", highlight.externalId)
 					)
@@ -425,11 +474,18 @@ export const importChunk = mutation({
 
 				if (existingHighlight) {
 					// Re-import: just bump updatedAt so we can see recency; we
-					// don't overwrite text or selector (would lose any native
-					// edits to imported rows).
+					// don't overwrite text, selector, or visibility (would lose
+					// any native edits to imported rows).
 					await ctx.db.patch(existingHighlight._id, { updatedAt: now });
 					continue;
 				}
+
+				// A source-provided audience only ever narrows the result, so a
+				// caller that starts sending one cannot expose more than the
+				// user's own preference already allows.
+				const visibility = highlight.visibility
+					? narrowerVisibility(highlight.visibility, preferredVisibility)
+					: preferredVisibility;
 
 				await ctx.db.insert("highlights", {
 					userId,
@@ -444,7 +500,7 @@ export const importChunk = mutation({
 						},
 					},
 					text: highlight.rawHighlight,
-					visibility: "friends",
+					visibility,
 					searchContent: highlight.rawHighlight,
 					importSource: "curius",
 					externalId: highlight.externalId,
@@ -592,12 +648,10 @@ export const writeFeedCacheInternal = internalMutation({
  */
 async function requireActionUser(ctx: {
 	auth: { getUserIdentity: () => Promise<{ subject?: string } | null> };
-	runQuery: (
-		// biome-ignore lint/suspicious/noExplicitAny: narrowest possible
-		query: any,
-		// biome-ignore lint/suspicious/noExplicitAny: narrowest possible
-		args: any
-	) => Promise<unknown>;
+	// Convex's generated FunctionReference types don't narrow through this
+	// structural ctx shape, and `unknown` would reject every real call site.
+	// oxlint-disable-next-line typescript-eslint/no-explicit-any
+	runQuery: (query: any, args: any) => Promise<unknown>;
 }): Promise<Id<"users">> {
 	const identity = await ctx.auth.getUserIdentity();
 	if (!identity?.subject) {

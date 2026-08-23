@@ -113,7 +113,15 @@ export default defineSchema({
 		.index("by_urlHash", ["urlHash"])
 		.index("by_userId_urlHash", ["userId", "urlHash"])
 		.index("by_visibility", ["visibility"])
-		.index("by_importSource_externalId", ["importSource", "externalId"])
+		// Dedup key for the Curius importer. `userId` leads so a lookup only
+		// ever matches the importing user's own rows: two Gloss accounts that
+		// pull from the same Curius library each keep their own copy of a
+		// highlight instead of one silently patching the other's.
+		.index("by_userId_importSource_externalId", [
+			"userId",
+			"importSource",
+			"externalId",
+		])
 		.searchIndex("search_content", {
 			searchField: "searchContent",
 			filterFields: ["userId", "visibility", "urlHash"],
