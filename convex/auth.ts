@@ -17,17 +17,16 @@ import betterAuthSchema from "./betterAuth/schema";
 import { cascadeDeleteUser } from "./lib/cascade";
 import { rateLimiter } from "./lib/ratelimit";
 
-// Better-Auth's CORS origin and the base for every redirect it issues.
-// A deployment without it cannot serve a single sign-in, so fail at module
-// load with a message that names the fix rather than surfacing a confusing
-// undefined-origin rejection later.
-const siteUrl = process.env.SITE_URL;
-if (!siteUrl) {
-	throw new Error(
-		"SITE_URL is not set on this Convex deployment. " +
-			"Set it with `bunx convex env set SITE_URL <web app origin>`."
-	);
-}
+/**
+ * Better-Auth's CORS origin and the base for every redirect it issues.
+ *
+ * Read without asserting: `convex deploy` analyzes these modules in an
+ * environment with no deployment env vars, and `createAuthOptions` runs at
+ * module scope inside the Better-Auth component's adapter, so anything that
+ * throws here fails the push itself even when the variable is set on the
+ * target deployment.
+ */
+const siteUrl = process.env.SITE_URL ?? "";
 
 // Chrome and Edge extension origins are stable — derived from the manifest
 // `key` in development and from the store-assigned id in production — so they
@@ -62,11 +61,24 @@ const MOZ_EXTENSION_ORIGIN =
  * argument while building its context.
  */
 const resolveTrustedOrigins = (request?: Request): string[] => {
+	// A deployment serving real traffic without SITE_URL cannot complete a
+	// single sign-in, and an empty allowlist entry would silently match
+	// nothing. Assert on the request path only — Better-Auth also resolves
+	// this with no request while building its context, and the push-time
+	// analysis above must not throw.
+	if (request && !siteUrl) {
+		throw new Error(
+			"SITE_URL is not set on this Convex deployment. " +
+				"Set it with `bunx convex env set SITE_URL <web app origin>`."
+		);
+	}
+
 	const origins = [
 		siteUrl,
 		"https://appleid.apple.com",
 		...staticExtensionOrigins,
-	];
+	].filter(Boolean);
+
 	const origin = request?.headers.get("origin");
 	if (origin && MOZ_EXTENSION_ORIGIN.test(origin)) {
 		origins.push(origin);
