@@ -12,15 +12,16 @@
     jq
   ];
 
-  # Environment variables for local development.
   # NOTE: do NOT set NODE_ENV here. Devenv injects this into the shell, and
   # Vite picks up `process.env.NODE_ENV` ahead of its own mode detection —
   # `NODE_ENV=development` would make `vite build` produce a dev bundle and
   # leak dev-only UI (e.g. the /login impersonation panel) into production.
-  env = {
-    # URLs (VITE_ prefix makes them available to Vite client builds)
-    VITE_WEB_URL = "http://localhost:3001";
-  };
+  #
+  # Client env is not set here either. Every VITE_ variable comes from the
+  # repo-root `.env` (development) and `.env.production` (release builds); a
+  # shell-exported copy would shadow those depending on how a command was
+  # launched, which is exactly the ambiguity that shipped a dev-backed
+  # production bundle.
 
   # Scripts for common tasks
   scripts = {

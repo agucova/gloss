@@ -1,7 +1,12 @@
 {
 	"$schema": "https://turbo.build/schema.json",
 	"ui": "tui",
-	"globalDependencies": ["docs/legal/**"],
+	"globalDependencies": [
+		"docs/legal/**",
+		".env",
+		".env.production",
+		".env.local"
+	],
 	"tasks": {
 		"build": {
 			"dependsOn": ["^build"],
