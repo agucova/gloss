@@ -1,9 +1,7 @@
 import { ConvexHttpClient } from "convex/browser";
 
 import { api } from "../../../convex/_generated/api";
-
-// Convex deployment URL — loaded from extension storage or defaults to dev
-const DEFAULT_CONVEX_URL = "https://glorious-toad-644.convex.cloud";
+import { CONVEX_URL } from "./env";
 
 let convexClient: ConvexHttpClient | null = null;
 
@@ -13,10 +11,9 @@ let convexClient: ConvexHttpClient | null = null;
  */
 export function getConvexClient(): ConvexHttpClient {
 	if (!convexClient) {
-		convexClient = new ConvexHttpClient(DEFAULT_CONVEX_URL);
+		convexClient = new ConvexHttpClient(CONVEX_URL);
 	}
 	return convexClient;
 }
 
 export { api };
-export { DEFAULT_CONVEX_URL };

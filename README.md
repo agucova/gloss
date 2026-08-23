@@ -74,21 +74,24 @@ All dev env vars live in `.env` (checked-in shape in `.env.example`). `.env.loca
 
 Client-side (web + extension — all must be prefixed `VITE_`):
 
-| Var                    | Notes                                                                      |
-| ---------------------- | -------------------------------------------------------------------------- |
-| `VITE_CONVEX_URL`      | `https://<slug>.convex.cloud` — for the React client                       |
-| `VITE_CONVEX_SITE_URL` | `https://<slug>.convex.site` — Better-Auth base URL                        |
-| `VITE_WEB_URL`         | e.g. `http://localhost:3001`, used by the extension for the login redirect |
+| Var                    | Required | Notes                                                                      |
+| ---------------------- | -------- | -------------------------------------------------------------------------- |
+| `VITE_CONVEX_URL`      | yes      | `https://<slug>.convex.cloud` — queries, mutations, actions                |
+| `VITE_CONVEX_SITE_URL` | yes      | `https://<slug>.convex.site` — Better-Auth base URL                        |
+| `VITE_WEB_URL`         | yes      | e.g. `http://localhost:3001`, used by the extension for the login redirect |
+
+Vite inlines these at build time, so a packaged extension has no runtime override — whichever deployment was in `.env` at build time is the one it talks to forever. The extension build therefore refuses to run without the two Convex vars: `apps/extension/wxt.config.ts` asserts them before bundling, and `apps/extension/utils/env.ts` (the single source both the background worker and the newtab resolve their backend through) throws on load as a backstop.
 
 Server-side (set on the Convex backend via `bunx convex env set`, not in `.env`):
 
-| Var                             | Required | Notes                                  |
-| ------------------------------- | -------- | -------------------------------------- |
-| `BETTER_AUTH_SECRET`            | yes      | ≥32 chars, `openssl rand -base64 32`   |
-| `SITE_URL`                      | yes      | CORS origin for the Better-Auth routes |
-| `GOOGLE_CLIENT_ID` / `_SECRET`  | no       | Google OAuth                           |
-| `APPLE_CLIENT_ID` / `_SECRET`   | no       | Apple OAuth                            |
-| `RESEND_API_KEY` / `EMAIL_FROM` | no       | Magic-link emails                      |
+| Var                             | Required | Notes                                                        |
+| ------------------------------- | -------- | ------------------------------------------------------------ |
+| `BETTER_AUTH_SECRET`            | yes      | ≥32 chars, `openssl rand -base64 32`                         |
+| `SITE_URL`                      | yes      | CORS origin for the Better-Auth routes                       |
+| `EXTENSION_ORIGINS`             | yes      | Comma-separated extension origins — see _Extension identity_ |
+| `GOOGLE_CLIENT_ID` / `_SECRET`  | no       | Google OAuth                                                 |
+| `APPLE_CLIENT_ID` / `_SECRET`   | no       | Apple OAuth                                                  |
+| `RESEND_API_KEY` / `EMAIL_FROM` | no       | Magic-link emails                                            |
 
 ## Scripts
 
@@ -115,7 +118,24 @@ Pre-commit hook (Lefthook) runs `oxfmt` + `oxlint` on staged files.
 
 **Web (Cloudflare Workers)** — `bun run deploy:web`. `apps/web/wrangler.toml` routes `gloss.space/*` to the worker. Static assets served from `apps/web/dist` with SPA fallback. Build-time env needs `VITE_CONVEX_URL`, `VITE_CONVEX_SITE_URL`, `VITE_WEB_URL`.
 
-**Extension** — `bun run zip:ext` (Chrome) / `bun run zip:ext:firefox`, then upload the ZIP to each store.
+**Extension** — `bun run zip:ext` (Chrome) / `bun run zip:ext:firefox`, then upload the ZIP to each store. Build-time env needs `VITE_CONVEX_URL`, `VITE_CONVEX_SITE_URL`, and `VITE_WEB_URL` in the root `.env` pointing at the **prod** deployment; the build aborts rather than falling back if the Convex vars are missing.
+
+### Extension identity
+
+Both manifests pin the extension's ID so its origin survives reinstalls, fresh browser profiles, and unpacked loads on other machines:
+
+| Browser | Manifest field                       | Value                                 |
+| ------- | ------------------------------------ | ------------------------------------- |
+| Chrome  | `key` (base64 DER RSA public key)    | ID `inklijjmhnlalgejlbidankakioccijc` |
+| Firefox | `browser_specific_settings.gecko.id` | `gloss@gloss.space`                   |
+
+Auth depends on this. Better-Auth's cross-domain handshake is a CORS request from the extension origin to `<CONVEX_SITE_URL>/api/auth/*`, and `convex/auth.ts` / `convex/http.ts` only accept origins listed in the deployment's `EXTENSION_ORIGINS`:
+
+```bash
+bunx convex env set EXTENSION_ORIGINS chrome-extension://inklijjmhnlalgejlbidankakioccijc
+```
+
+Changing `key` changes the ID and breaks that allowlist everywhere, so treat it as fixed. Regenerating it requires the RSA private key, which is deliberately not in this repository — the Chrome Web Store re-signs uploads with its own key, so the private half is only needed to re-derive `key` or to sign a CRX by hand.
 
 ## Testing
 

@@ -3,11 +3,12 @@ import { ConvexProvider, ConvexReactClient } from "convex/react";
 import React from "react";
 import ReactDOM from "react-dom/client";
 
+import { CONVEX_URL } from "../../utils/env";
 import { sendMessage } from "../../utils/messages";
 import App from "./app";
 import "./style.css";
 
-const convex = new ConvexReactClient(import.meta.env.VITE_CONVEX_URL as string);
+const convex = new ConvexReactClient(CONVEX_URL);
 
 // The newtab borrows its Convex JWT from the background service worker via the
 // message bridge. The background is the auth holder (it calls Better-Auth's
