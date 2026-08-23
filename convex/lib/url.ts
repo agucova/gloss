@@ -58,3 +58,34 @@ export function extractDomain(url: string): string {
 		return "";
 	}
 }
+
+/**
+ * Schemes a user-supplied profile link may use. `javascript:` is the reason
+ * this list exists, but the allowlist shape also refuses `data:`, `blob:` and
+ * anything a future browser adds.
+ */
+const SAFE_PROFILE_URL_SCHEMES = new Set(["http:", "https:"]);
+
+/**
+ * Normalize a user-supplied external link, or return null when it must not be
+ * rendered as a link at all.
+ *
+ * A URL's scheme and its hostname are independent, so
+ * `javascript://gloss.space/%0a<code>` parses with `hostname === "gloss.space"`
+ * while executing on click — a profile page that labels a link by its hostname
+ * would show a trustworthy-looking name over an executable href. Validating
+ * here means the database never holds one, so every reader is covered rather
+ * than only the components that remember to check.
+ */
+export function safeProfileUrl(raw: string): string | null {
+	const trimmed = raw.trim();
+	if (!trimmed) return null;
+	let parsed: URL;
+	try {
+		parsed = new URL(trimmed);
+	} catch {
+		return null;
+	}
+	if (!SAFE_PROFILE_URL_SCHEMES.has(parsed.protocol)) return null;
+	return parsed.href;
+}

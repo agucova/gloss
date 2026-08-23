@@ -3,6 +3,7 @@ import type { Id } from "@convex/_generated/dataModel";
 import { api } from "@convex/_generated/api";
 import { useMutation } from "convex/react";
 import { Globe } from "lucide-react";
+import { useMemo } from "react";
 import Markdown from "react-markdown";
 import { toast } from "sonner";
 
@@ -147,6 +148,28 @@ interface ProfileHeaderProps {
 }
 
 export function ProfileHeader({ profile, isOwnProfile }: ProfileHeaderProps) {
+	// Rows written before the server validated `website` may hold anything, so
+	// derive the href and its label from one parse and render nothing unless
+	// the value is a usable http(s) URL. A scheme and a hostname are
+	// independent — `javascript://gloss.space/...` has hostname "gloss.space" —
+	// so labelling by hostname without checking the scheme would put a
+	// trustworthy name on an executable link.
+	const websiteLink = useMemo(() => {
+		if (!profile.website) return null;
+		try {
+			const parsed = new URL(profile.website);
+			if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+				return null;
+			}
+			return {
+				href: parsed.href,
+				label: parsed.hostname.replace(WWW_REGEX, ""),
+			};
+		} catch {
+			return null;
+		}
+	}, [profile.website]);
+
 	const sendFriendRequestMutation = useMutation(api.friendships.sendRequest);
 	const unfriendMutation = useMutation(api.friendships.removeFriend);
 
@@ -244,11 +267,11 @@ export function ProfileHeader({ profile, isOwnProfile }: ProfileHeaderProps) {
 
 			{/* Social links */}
 			<div className="space-y-2">
-				{profile.website && (
+				{websiteLink && (
 					<SocialLink
-						href={profile.website}
+						href={websiteLink.href}
 						icon={<Globe className="h-4 w-4" />}
-						label={new URL(profile.website).hostname.replace(WWW_REGEX, "")}
+						label={websiteLink.label}
 					/>
 				)}
 				{profile.twitterHandle && (

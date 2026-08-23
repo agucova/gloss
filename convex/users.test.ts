@@ -229,3 +229,58 @@ describe("users.getUserHighlights visibility", () => {
 		expect(result.page).toEqual([]);
 	});
 });
+
+describe("users.updateProfile website validation", () => {
+	async function setWebsite(website: string) {
+		const t = convexTest(schema, modules);
+		const authId = "test_auth_website";
+		await t.run(async (ctx) => {
+			await ctx.db.insert("users", {
+				authId,
+				name: "Owner",
+				email: "owner@example.com",
+				emailVerified: true,
+				username: "owner",
+			});
+		});
+		const asUser = t.withIdentity({
+			subject: authId,
+			email: "owner@example.com",
+		});
+		await asUser.mutation(api.users.updateProfile, { website });
+		const row = await t.run(async (ctx) =>
+			ctx.db
+				.query("users")
+				.withIndex("by_authId", (q) => q.eq("authId", authId))
+				.first()
+		);
+		return row?.website;
+	}
+
+	it("stores an http(s) url", async () => {
+		expect(await setWebsite("https://agucova.dev")).toBe(
+			"https://agucova.dev/"
+		);
+	});
+
+	it("clears the field on an empty string", async () => {
+		expect(await setWebsite("")).toBeUndefined();
+	});
+
+	it("rejects schemes that execute", async () => {
+		// The profile page labels this link by hostname, and a scheme is
+		// independent of a hostname: `javascript://gloss.space/...` would render
+		// the label "gloss.space" over an executable href.
+		for (const payload of [
+			"javascript://gloss.space/%0afetch('//evil.example')",
+			"javascript:alert(1)",
+			"JavaScript:alert(1)",
+			"data:text/html,<script>alert(1)</script>",
+			"vbscript:msgbox(1)",
+			"not a url",
+			"//evil.example",
+		]) {
+			await expect(setWebsite(payload)).rejects.toThrow();
+		}
+	});
+});

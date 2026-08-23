@@ -1,9 +1,10 @@
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 
 import { internalQuery, mutation, query } from "./_generated/server";
 import { getAuthenticatedUser, requireAuth } from "./lib/auth";
 import { areFriends, getFriendIds } from "./lib/friends";
 import { rateLimiter } from "./lib/ratelimit";
+import { safeProfileUrl } from "./lib/url";
 import { canViewProfile } from "./lib/visibility";
 
 export const checkUsername = query({
@@ -70,7 +71,21 @@ export const updateProfile = mutation({
 		const updates: Record<string, unknown> = { updatedAt: Date.now() };
 		if (args.name !== undefined) updates.name = args.name;
 		if (args.bio !== undefined) updates.bio = args.bio;
-		if (args.website !== undefined) updates.website = args.website;
+		// An empty string clears the field; anything else has to survive
+		// safeProfileUrl, which rejects schemes that execute. Without this the
+		// profile page renders whatever is stored as a raw href, and profiles
+		// are public by default.
+		if (args.website !== undefined) {
+			if (args.website.trim() === "") {
+				updates.website = undefined;
+			} else {
+				const safe = safeProfileUrl(args.website);
+				if (!safe) {
+					throw new ConvexError("Website must be an http:// or https:// URL.");
+				}
+				updates.website = safe;
+			}
+		}
 		if (args.twitterHandle !== undefined)
 			updates.twitterHandle = args.twitterHandle;
 		if (args.githubHandle !== undefined)
@@ -266,10 +281,11 @@ export const getUserHighlights = query({
 			: false;
 
 		if (args.search) {
+			const search = args.search;
 			const results = await ctx.db
 				.query("highlights")
 				.withSearchIndex("search_content", (q) =>
-					q.search("searchContent", args.search!).eq("userId", args.userId)
+					q.search("searchContent", search).eq("userId", args.userId)
 				)
 				.take(50);
 			return {
@@ -327,10 +343,11 @@ export const getUserBookmarks = query({
 		}
 
 		if (args.search) {
+			const search = args.search;
 			const results = await ctx.db
 				.query("bookmarks")
 				.withSearchIndex("search_content", (q) =>
-					q.search("searchContent", args.search!).eq("userId", args.userId)
+					q.search("searchContent", search).eq("userId", args.userId)
 				)
 				.take(50);
 			return { page: results, isDone: true, continueCursor: "" };
@@ -395,12 +412,14 @@ export const getUserFriends = query({
 
 		const friendIds = await getFriendIds(ctx, args.userId);
 		const friends = await Promise.all(friendIds.map((id) => ctx.db.get(id)));
-		return friends.filter(Boolean).map((f) => ({
-			_id: f!._id,
-			name: f!.name,
-			image: f!.image,
-			username: f!.username,
-		}));
+		return friends
+			.filter((f): f is NonNullable<typeof f> => f !== null)
+			.map((f) => ({
+				_id: f._id,
+				name: f.name,
+				image: f.image,
+				username: f.username,
+			}));
 	},
 });
 
