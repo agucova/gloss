@@ -38,8 +38,11 @@ const CHROME_MANIFEST_KEY =
 const OMIT_MANIFEST_KEY = process.env.GLOSS_OMIT_MANIFEST_KEY === "true";
 
 /**
- * Firefox ignores `key` and identifies add-ons by this ID instead, which AMO
- * binds the listing to and which fixes the `moz-extension://…` origin.
+ * Firefox ignores `key` and identifies add-ons by this ID instead, which is
+ * what AMO binds the listing to. It does not fix the runtime origin: Firefox
+ * derives a fresh random UUID for `moz-extension://` on every installation,
+ * independently of this id, which is why convex/auth.ts resolves trusted
+ * origins per request rather than from a fixed list.
  */
 const FIREFOX_ADDON_ID = "gloss@gloss.space";
 
@@ -135,8 +138,15 @@ export default defineConfig({
 		 *
 		 * WXT hands this straight to fast-glob as the `cwd`, and fast-glob
 		 * follows symlinks. `devenv shell` leaves `.devenv/profile` pointing
-		 * into the Nix store, so the sources zip has to be produced with
-		 * `.devenv` absent or the walk never terminates.
+		 * into the Nix store, so the walk descends the whole closure and never
+		 * terminates. An `excludeSources` entry does not help — it filters
+		 * results after the traversal rather than pruning it — so the sources
+		 * zip has to be produced with `.devenv` moved aside:
+		 *
+		 *   mv .devenv /tmp/devenv-bak && bun run zip:ext:firefox
+		 *   mv /tmp/devenv-bak .devenv
+		 *
+		 * `.devenv` is gitignored and `devenv shell` regenerates it.
 		 */
 		sourcesRoot: path.resolve(__dirname, "../.."),
 		/**
@@ -146,7 +156,17 @@ export default defineConfig({
 		 * default `**\/*` sweep, so listing directories here is unnecessary and
 		 * would defeat the exclusions below.
 		 */
-		includeSources: ["package.json", "bun.lock", "turbo.json", "tsconfig.json"],
+		includeSources: [
+			"package.json",
+			"bun.lock",
+			"turbo.json",
+			"tsconfig.json",
+			// WXT's defaults drop dot-files, which would take the production
+			// client env with them and leave the reviewer's build failing the
+			// REQUIRED_ENV assertion above. These are public endpoint URLs
+			// present in every shipped bundle, not secrets.
+			".env.production",
+		],
 		/**
 		 * WXT's defaults already drop `node_modules`, tests, and dot-files (so
 		 * `.output`, `.turbo`, `.wxt` and the `.env` files never enter the
