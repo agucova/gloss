@@ -120,9 +120,13 @@ async function ensureOffscreenDocument(): Promise<boolean> {
 		});
 		if (existingContexts && existingContexts.length > 0) return true;
 
+		// The offscreen document exists solely to run `window.matchMedia`, which
+		// a service worker has no DOM to call. `MATCH_MEDIA` is the enum member
+		// for exactly that, and keeping the reason aligned with the
+		// justification is what a store reviewer checks against the code.
 		await chrome.offscreen.createDocument({
 			url: "offscreen.html",
-			reasons: ["DOM_SCRAPING" as chrome.offscreen.Reason],
+			reasons: ["MATCH_MEDIA"],
 			justification: "Detect prefers-color-scheme for toolbar icon",
 		});
 		return true;
