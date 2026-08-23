@@ -25,6 +25,7 @@
 		"build:ext:firefox": "bun run --cwd apps/extension build:firefox",
 		"build-for-amo": "bun run build:ext:firefox",
 		"zip:ext": "bun run --cwd apps/extension zip",
+		"zip:ext:store": "GLOSS_OMIT_MANIFEST_KEY=true GLOSS_OMIT_NEWTAB=true bun run --cwd apps/extension zip",
 		"zip:ext:firefox": "bun run --cwd apps/extension zip:firefox",
 		"check-types": "turbo check-types",
 		"convex:dev": "bunx convex dev",

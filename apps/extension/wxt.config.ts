@@ -38,6 +38,20 @@ const CHROME_MANIFEST_KEY =
 const OMIT_MANIFEST_KEY = process.env.GLOSS_OMIT_MANIFEST_KEY === "true";
 
 /**
+ * Whether to drop the new tab override.
+ *
+ * Chrome treats replacing an override page as a distinct purpose: an
+ * extension that does it "may not provide any other functionality", and the
+ * guidance is to ship the new tab page as its own extension. Gloss's purpose
+ * is highlighting, so the override is omitted from store builds and the
+ * dashboard is reached at the web app instead. It stays in local builds,
+ * where the policy does not apply and it is useful while developing.
+ *
+ *   GLOSS_OMIT_NEWTAB=true bun run zip:ext
+ */
+const OMIT_NEWTAB = process.env.GLOSS_OMIT_NEWTAB === "true";
+
+/**
  * Firefox ignores `key` and identifies add-ons by this ID instead, which is
  * what AMO binds the listing to. It does not fix the runtime origin: Firefox
  * derives a fresh random UUID for `moz-extension://` on every installation,
@@ -45,6 +59,40 @@ const OMIT_MANIFEST_KEY = process.env.GLOSS_OMIT_MANIFEST_KEY === "true";
  * origins per request rather than from a fixed list.
  */
 const FIREFOX_ADDON_ID = "gloss@gloss.space";
+
+/**
+ * Firefox's data-collection consent prompt. AMO rejects a submission without
+ * this key outright, and Mozilla's guidance is that a wrong classification is
+ * itself grounds for rejection, so each entry names something the extension
+ * genuinely does:
+ *
+ * - `personallyIdentifyingInfo` — profile name, avatar and username.
+ * - `authenticationInfo` — Mozilla's taxonomy covers registration information
+ *   for extensions offering account-based services, which Gloss is,
+ *   independently of the Curius token it can store.
+ * - `browsingActivity` — the URL of any page a highlight or bookmark is saved
+ *   on.
+ * - `websiteContent` — the highlighted text itself.
+ *
+ * Nothing is listed as optional: `technicalAndInteraction` would mean
+ * analytics or usage metrics, and Gloss collects neither, so declaring it
+ * would contradict the privacy policy.
+ */
+const FIREFOX_DATA_COLLECTION = {
+	required: [
+		"personallyIdentifyingInfo",
+		"authenticationInfo",
+		"browsingActivity",
+		"websiteContent",
+	],
+};
+
+/**
+ * Firefox renders its built-in data-collection consent UI from 140 onward.
+ * Below that a user would see no prompt at all, which puts the burden of
+ * building an equivalent consent screen back on the extension.
+ */
+const FIREFOX_MIN_VERSION = "140.0";
 
 /**
  * Convex endpoints the extension talks to. Vite inlines them into every bundle
@@ -120,11 +168,35 @@ export default defineConfig({
 		// Each browser reads only its own identity field, and Chrome rejects a
 		// manifest carrying `browser_specific_settings`, so they stay split.
 		...(browser === "firefox"
-			? { browser_specific_settings: { gecko: { id: FIREFOX_ADDON_ID } } }
+			? {
+					// WXT's manifest types predate data_collection_permissions,
+					// which AMO now rejects submissions for omitting, so the
+					// gecko block is asserted rather than the whole manifest.
+					browser_specific_settings: {
+						gecko: {
+							id: FIREFOX_ADDON_ID,
+							strict_min_version: FIREFOX_MIN_VERSION,
+							data_collection_permissions: FIREFOX_DATA_COLLECTION,
+						},
+					} as UserManifest["browser_specific_settings"],
+				}
 			: OMIT_MANIFEST_KEY
 				? {}
 				: { key: CHROME_MANIFEST_KEY }),
 	}),
+	hooks: {
+		/**
+		 * WXT registers the new tab override from the presence of the `newtab`
+		 * entrypoint, so the declaration cannot be dropped from the manifest
+		 * input; it has to be removed once the manifest exists. The page
+		 * itself still ships and remains reachable as an extension page.
+		 */
+		"build:manifestGenerated": (_wxt, manifest) => {
+			if (OMIT_NEWTAB) {
+				manifest.chrome_url_overrides = undefined;
+			}
+		},
+	},
 	zip: {
 		/**
 		 * AMO reviewers rebuild the add-on from the submitted sources and diff
