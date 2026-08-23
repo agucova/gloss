@@ -38,7 +38,7 @@
 		"test": "bun run test:convex && bun run test:packages && bun run test:apps",
 		"test:convex": "vitest run --config convex/vitest.config.ts --dir convex",
 		"test:packages": "bun --filter '@gloss/anchoring' --filter '@gloss/curius' --filter '@gloss-space/cli' --filter '@gloss/dashboard' test",
-		"test:apps": "bun test apps/extension/utils apps/web/src/lib",
+		"test:apps": "bun test apps/extension/utils apps/extension/content-ui apps/web/src/lib",
 		"test:watch": "vitest --config convex/vitest.config.ts --dir convex",
 		"test:coverage": "vitest run --config convex/vitest.config.ts --dir convex --coverage",
 		"e2e": "bunx playwright test",

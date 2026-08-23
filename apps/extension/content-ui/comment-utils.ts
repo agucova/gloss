@@ -20,6 +20,32 @@ export function escapeHtml(text: string): string {
 }
 
 /**
+ * Schemes a comment link may use. Anything else — `javascript:`, `data:`,
+ * `vbscript:`, or a scheme a future browser adds — is refused, so a link in
+ * someone else's comment cannot run code in the page the reader is on.
+ * Relative and protocol-relative URLs are refused too: the comment renders
+ * inside an arbitrary third-party page, so they would resolve against
+ * whatever site the reader happens to be on rather than anything meaningful.
+ */
+const SAFE_LINK_SCHEMES = new Set(["http:", "https:", "mailto:"]);
+
+/**
+ * Returns an escaped href safe to interpolate into an anchor, or null when the
+ * URL should not be linked at all.
+ */
+export function safeLinkHref(url: string): string | null {
+	const trimmed = url.trim();
+	let parsed: URL;
+	try {
+		parsed = new URL(trimmed);
+	} catch {
+		return null;
+	}
+	if (!SAFE_LINK_SCHEMES.has(parsed.protocol)) return null;
+	return escapeHtml(parsed.href);
+}
+
+/**
  * Simple markdown renderer for comments.
  * Supports: **bold**, *italic*, `code`, [links](url), @mentions
  */
@@ -35,10 +61,19 @@ export function renderMarkdown(text: string): string {
 	// Code: `text`
 	html = html.replace(/`(.+?)`/g, "<code>$1</code>");
 
-	// Links: [text](url)
+	// Links: [text](url). The href is rebuilt through safeLinkHref rather than
+	// interpolated, because escapeHtml only neutralizes the quoting that would
+	// break out of the attribute — it leaves the URL's scheme intact, and a
+	// `javascript:` href would then execute in the host page on click. Comment
+	// bodies are authored by other people, so this is reachable by anyone whose
+	// comments the reader can see.
 	html = html.replace(
 		/\[(.+?)\]\((.+?)\)/g,
-		'<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>'
+		(match, label: string, url: string) => {
+			const href = safeLinkHref(url);
+			if (!href) return match;
+			return `<a href="${href}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+		}
 	);
 
 	// @mentions
@@ -157,7 +192,7 @@ export function showMentionDropdown(
 	selectedIndex: number,
 	onSelect: (friend: Friend) => void
 ): void {
-	dropdown.innerHTML = "";
+	dropdown.replaceChildren();
 	dropdown.style.display = "block";
 
 	for (let i = 0; i < friends.length; i++) {
@@ -175,7 +210,7 @@ export function showMentionDropdown(
  */
 export function hideMentionDropdown(dropdown: HTMLElement): void {
 	dropdown.style.display = "none";
-	dropdown.innerHTML = "";
+	dropdown.replaceChildren();
 }
 
 /**
