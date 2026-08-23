@@ -19,6 +19,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { authClient } from "@/lib/auth-client";
+import { hasCompletedWelcome } from "@/lib/onboarding";
 
 // Dev impersonation panel — two static guards, either enough on its own to
 // tree-shake the panel module out of the prod bundle:
@@ -54,20 +55,38 @@ function RouteComponent() {
 	// a dead end on their very first action. `undefined` while the query is
 	// in flight; treat that as "not yet known" and withhold the buttons.
 	const authCapabilities = useQuery(api.auth.getAuthCapabilities);
+	const profile = useQuery(api.users.getMe);
 	const [magicLinkSent, setMagicLinkSent] = useState(false);
 	const [socialLoading, setSocialLoading] = useState<string | null>(null);
 	const [passkeyLoading, setPasskeyLoading] = useState(false);
 
-	// Redirect if already logged in
+	// Where a signed-in visitor belongs. Someone arriving here for the first
+	// time has no username and has not seen the welcome step, which is what
+	// offers the Curius import and the extension install — landing them on an
+	// empty dashboard instead skips the whole migration path. Returning users
+	// go straight to their dashboard.
 	useEffect(() => {
-		if (session?.user) {
-			if (returnTo) {
-				window.location.replace(returnTo);
-			} else {
-				navigate({ to: "/" });
-			}
+		if (!session?.user) return;
+
+		if (returnTo) {
+			window.location.replace(returnTo);
+			return;
 		}
-	}, [session, navigate, returnTo]);
+
+		// `undefined` while the profile query is in flight; routing on it would
+		// send a returning user through setup.
+		if (profile === undefined) return;
+
+		if (!profile?.username) {
+			navigate({ to: "/u/setup" });
+			return;
+		}
+		if (!hasCompletedWelcome()) {
+			navigate({ to: "/welcome" });
+			return;
+		}
+		navigate({ to: "/" });
+	}, [session, profile, navigate, returnTo]);
 
 	// Show error toast from OAuth callback
 	useEffect(() => {

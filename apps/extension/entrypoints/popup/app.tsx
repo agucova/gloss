@@ -24,6 +24,9 @@ import {
 
 initTheme();
 
+/** Where the Gloss web app is served. */
+const WEB_URL = import.meta.env.VITE_WEB_URL || "http://localhost:3001";
+
 interface AuthState {
 	authenticated: boolean;
 	user?: { _id: Id<"users">; name: string };
@@ -126,8 +129,16 @@ function App() {
 	}
 
 	function handleSignIn() {
-		const webUrl = import.meta.env.VITE_WEB_URL || "http://localhost:3001";
-		browser.tabs.create({ url: `${webUrl}/login` });
+		browser.tabs.create({ url: `${WEB_URL}/login` });
+	}
+
+	/**
+	 * Open the web app, which is where the searchable library, the read-later
+	 * list and the friend feed live. The popup deliberately shows only what is
+	 * useful about the current page, so this is the path to everything else.
+	 */
+	function handleOpenWebApp() {
+		browser.tabs.create({ url: WEB_URL });
 	}
 
 	async function handleSignOut() {
@@ -334,6 +345,16 @@ function App() {
 											Sign out
 										</Button>
 									</div>
+									<button
+										class="mb-2 flex w-full cursor-pointer items-center justify-between rounded-md border border-border bg-transparent px-2.5 py-2 text-[13px] text-foreground transition-colors hover:bg-secondary"
+										onClick={handleOpenWebApp}
+										type="button"
+									>
+										<span>Open Gloss</span>
+										<span aria-hidden="true" class="text-muted-foreground">
+											↗
+										</span>
+									</button>
 								</Show>
 
 								{/* Theme selector */}
