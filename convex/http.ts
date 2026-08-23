@@ -1,5 +1,8 @@
 import { httpRouter } from "convex/server";
 
+import type { Id } from "./_generated/dataModel";
+import type { ActionCtx } from "./_generated/server";
+
 import { internal } from "./_generated/api";
 import { httpAction } from "./_generated/server";
 import { authComponent, createAuth } from "./auth";
@@ -9,21 +12,12 @@ const http = httpRouter();
 
 // Register Better-Auth routes (handles /api/auth/*).
 //
-// CORS allowlist tracks the trusted origins in convex/auth.ts:
-// - SITE_URL for the web app
-// - EXTENSION_ORIGINS (comma-separated chrome-extension://ID / moz-extension://ID
-//   values) so the browser extension can hit /api/auth/* and /api/auth/convex/token
-//   via the crossDomain plugin.
-const extensionOrigins = (process.env.EXTENSION_ORIGINS ?? "")
-	.split(",")
-	.map((o) => o.trim())
-	.filter(Boolean);
-
-authComponent.registerRoutes(http, createAuth, {
-	cors: {
-		allowedOrigins: [process.env.SITE_URL!, ...extensionOrigins],
-	},
-});
+// `cors: true` makes the component derive the allowlist from the auth
+// options' `trustedOrigins`, which convex/auth.ts resolves per request so the
+// Firefox extension's per-installation origin can be admitted. Passing an
+// explicit `allowedOrigins` here would add a second, static copy of that
+// decision for the two to drift apart on.
+authComponent.registerRoutes(http, createAuth, { cors: true });
 
 // ─── Helpers ────────────────────────────────────────
 
@@ -43,9 +37,13 @@ function json(data: unknown, status = 200): Response {
 }
 
 async function validateApiKeyFromRequest(
-	ctx: any,
+	ctx: ActionCtx,
 	request: Request
-): Promise<{ userId: string; keyId: string; scope: string } | null> {
+): Promise<{
+	userId: Id<"users">;
+	keyId: Id<"apiKeys">;
+	scope: string;
+} | null> {
 	const authHeader = request.headers.get("Authorization");
 	if (!authHeader?.startsWith("Bearer ")) return null;
 
@@ -64,7 +62,10 @@ async function validateApiKeyFromRequest(
 
 // Fire-and-forget lastUsedAt bump. Logs failures but never throws — the
 // request has already succeeded by the time we touch the key.
-async function touchApiKey(ctx: any, keyId: string): Promise<void> {
+async function touchApiKey(
+	ctx: ActionCtx,
+	keyId: Id<"apiKeys">
+): Promise<void> {
 	try {
 		await ctx.runMutation(internal.apiKeys.touch, { keyId });
 	} catch (err) {
@@ -155,7 +156,7 @@ http.route({
 
 		try {
 			const result = await ctx.runMutation(internal.cliAuth.exchangeForApiKey, {
-				requestId: auth_id as any,
+				requestId: auth_id as Id<"cliAuthPending">,
 				authCode: code,
 				codeVerifier: code_verifier,
 			});
@@ -311,11 +312,13 @@ http.route({
 		if (!q) return json({ error: "Query parameter 'q' is required" }, 400);
 
 		const results = await ctx.runQuery(internal.search.searchByUserInternal, {
-			userId: auth.userId as any,
+			userId: auth.userId,
 			q,
 			limit: Number(url.searchParams.get("limit")) || 20,
 			types: url.searchParams.get("types")?.split(","),
-			tagId: (url.searchParams.get("tagId") || undefined) as any,
+			tagId: (url.searchParams.get("tagId") || undefined) as
+				| Id<"tags">
+				| undefined,
 			domain: url.searchParams.get("domain") || undefined,
 			url: url.searchParams.get("url") || undefined,
 			after: url.searchParams.get("after") || undefined,
@@ -325,7 +328,7 @@ http.route({
 		await touchApiKey(ctx, auth.keyId);
 
 		return json({
-			results: results.results.map((r: any) => ({
+			results: results.results.map((r) => ({
 				type: r.entityType,
 				id: r.entityId,
 				url: r.url,
@@ -361,13 +364,13 @@ http.route({
 		const limit = Number(url.searchParams.get("limit")) || 20;
 
 		const result = await ctx.runQuery(internal.highlights.listByUserInternal, {
-			userId: auth.userId as any,
+			userId: auth.userId,
 			paginationOpts: { numItems: limit, cursor: null },
 		});
 		await touchApiKey(ctx, auth.keyId);
 
 		return json({
-			items: (result.page ?? []).map((h: any) => ({
+			items: (result.page ?? []).map((h) => ({
 				id: h._id,
 				url: h.url,
 				text: h.text,
@@ -391,13 +394,13 @@ http.route({
 		const limit = Number(url.searchParams.get("limit")) || 20;
 
 		const result = await ctx.runQuery(internal.bookmarks.listByUserInternal, {
-			userId: auth.userId as any,
+			userId: auth.userId,
 			paginationOpts: { numItems: limit, cursor: null },
 		});
 		await touchApiKey(ctx, auth.keyId);
 
 		return json({
-			items: (result.page ?? []).map((b: any) => ({
+			items: (result.page ?? []).map((b) => ({
 				id: b._id,
 				url: b.url,
 				title: b.title ?? null,
@@ -418,12 +421,12 @@ http.route({
 		if (!auth) return json({ error: "Authentication required" }, 401);
 
 		const tags = await ctx.runQuery(internal.bookmarks.listTagsByUserInternal, {
-			userId: auth.userId as any,
+			userId: auth.userId,
 		});
 		await touchApiKey(ctx, auth.keyId);
 
 		return json({
-			tags: (tags as any[]).map((t: any) => ({
+			tags: tags.map((t) => ({
 				id: t._id,
 				name: t.name,
 				color: t.color ?? null,
@@ -441,7 +444,7 @@ http.route({
 		if (!auth) return json({ error: "Authentication required" }, 401);
 
 		const user = await ctx.runQuery(internal.users.getByUserInternal, {
-			userId: auth.userId as any,
+			userId: auth.userId,
 		});
 		if (!user) return json({ error: "User not found" }, 404);
 		await touchApiKey(ctx, auth.keyId);

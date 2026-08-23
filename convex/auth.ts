@@ -29,13 +29,50 @@ if (!siteUrl) {
 	);
 }
 
-// Extension origin(s) Better-Auth should accept once the extension starts
-// making authenticated API calls. Set via
+// Chrome and Edge extension origins are stable — derived from the manifest
+// `key` in development and from the store-assigned id in production — so they
+// are enumerated explicitly. Set via
 // `bunx convex env set EXTENSION_ORIGINS chrome-extension://<id>,...`.
-const extensionOrigins = (process.env.EXTENSION_ORIGINS ?? "")
+const staticExtensionOrigins = (process.env.EXTENSION_ORIGINS ?? "")
 	.split(",")
 	.map((o) => o.trim())
 	.filter(Boolean);
+
+// Firefox derives a fresh random UUID for `moz-extension://` on every
+// installation, so no fixed list can cover Firefox users. A wildcard is not an
+// option either: the component strips one trailing `*` before handing the
+// value to the CORS router, which then compares origins for exact equality.
+// Echoing the request's own origin back is what remains.
+//
+// Restricting the echo to a full UUID under the moz-extension scheme keeps the
+// blast radius at zero for the web: a page cannot forge an Origin header, and
+// CORS is only ever enforced by a browser, so a non-browser client with a
+// spoofed header was never subject to it and gains nothing. A Firefox
+// extension that could reach this already holds host permissions granted at
+// install and can read the cookie directly.
+const MOZ_EXTENSION_ORIGIN =
+	/^moz-extension:\/\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
+ * Origins allowed to carry credentials to `/api/auth/*`. The component
+ * resolves this per request and reuses the result as the CORS allowlist, so
+ * this is the single place origins are decided.
+ *
+ * `request` is genuinely optional — Better-Auth also calls this with no
+ * argument while building its context.
+ */
+const resolveTrustedOrigins = (request?: Request): string[] => {
+	const origins = [
+		siteUrl,
+		"https://appleid.apple.com",
+		...staticExtensionOrigins,
+	];
+	const origin = request?.headers.get("origin");
+	if (origin && MOZ_EXTENSION_ORIGIN.test(origin)) {
+		origins.push(origin);
+	}
+	return origins;
+};
 
 // AuthFunctions typing depends on the regenerated _generated/api.d.ts, which
 // only stabilizes after convex dev reprocesses this file; a narrow cast keeps
@@ -227,7 +264,7 @@ export const createAuthOptions = (
 
 	return {
 		baseURL: process.env.CONVEX_SITE_URL,
-		trustedOrigins: [siteUrl, "https://appleid.apple.com", ...extensionOrigins],
+		trustedOrigins: resolveTrustedOrigins,
 		database: authComponent.adapter(ctx),
 		// Cookies are issued on the Convex site origin and consumed by the
 		// web app (different origin) + the browser extension (different
