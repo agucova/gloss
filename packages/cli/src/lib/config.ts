@@ -11,8 +11,16 @@ export interface GlossConfig {
 	defaultFormat: "json" | "table" | "csv" | "markdown";
 }
 
+/**
+ * Production Convex site URL. This is the default a published CLI ships
+ * with, because someone who installs `gloss` from npm has no .env and no
+ * reason to know a deployment slug. Point somewhere else for development
+ * with `GLOSS_API_URL`, or persist it with `gloss config set apiUrl`.
+ */
+const PRODUCTION_API_URL = "https://enchanted-moose-823.convex.site";
+
 const DEFAULT_CONFIG: GlossConfig = {
-	apiUrl: "https://glorious-toad-644.convex.site",
+	apiUrl: PRODUCTION_API_URL,
 	defaultFormat: "table",
 };
 
