@@ -163,6 +163,7 @@ export const validate = internalQuery({
 		if (!key) return null;
 		if (key.revoked) return null;
 		if (key.expiresAt && key.expiresAt < Date.now()) return null;
+		if ((await ctx.db.get(key.userId))?.banned) return null;
 
 		return {
 			userId: key.userId,

@@ -341,6 +341,10 @@ devRoute("/api/_dev/create-user", async (ctx, body) => {
 	const username = body.username
 		? requireString(body, "username").toLowerCase()
 		: undefined;
+	const image = body.image ? requireString(body, "image") : undefined;
+	if (image && !/^https?:\/\//.test(image)) {
+		throw new Error("image must be an http or https URL");
+	}
 	if (!isTestEmail(email)) {
 		throw new Error("email must end in .test, e.g. ada@gloss.test");
 	}
@@ -348,13 +352,14 @@ devRoute("/api/_dev/create-user", async (ctx, body) => {
 	const { internalAdapter } = await auth.$context;
 	if (!(await internalAdapter.findUserByEmail(email))) {
 		await internalAdapter.createUser(
-			{ email, name, emailVerified: true },
+			{ email, name, image, emailVerified: true },
 			{ method: "admin" }
 		);
 	}
 	const { userId } = await ctx.runMutation(internal.testing.setE2eUsername, {
 		email,
 		username,
+		image,
 	});
 	return { userId, email, username };
 });

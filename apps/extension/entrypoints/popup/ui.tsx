@@ -3,11 +3,8 @@ import type { JSX } from "solid-js";
 import clsx from "clsx";
 import { splitProps } from "solid-js";
 
-const FOCUS =
-	"outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background";
-
 interface ButtonProps extends JSX.ButtonHTMLAttributes<HTMLButtonElement> {
-	variant?: "primary" | "outline" | "quiet";
+	variant?: "primary" | "outline" | "quiet" | "text";
 }
 
 export function Button(props: ButtonProps) {
@@ -17,51 +14,16 @@ export function Button(props: ButtonProps) {
 			type="button"
 			{...rest}
 			class={clsx(
-				"inline-flex cursor-pointer items-center justify-center gap-1.5 text-[13px] font-medium transition-colors disabled:cursor-default disabled:opacity-60",
-				FOCUS,
 				{
-					primary:
-						"rounded-lg bg-primary px-3.5 py-2 text-primary-foreground hover:opacity-90",
-					outline:
-						"rounded-lg border border-border px-3.5 py-2 text-foreground hover:bg-secondary",
-					quiet: "rounded text-muted-foreground hover:text-foreground",
+					primary: "g-button g-button-main",
+					outline: "g-button",
+					quiet:
+						"inline-flex min-h-6 cursor-pointer items-center gap-1.5 rounded text-sm font-medium text-soft hover:text-ink disabled:cursor-default disabled:opacity-50",
+					text: "g-text-button",
 				}[local.variant ?? "primary"],
 				local.class
 			)}
 		/>
-	);
-}
-
-interface ToggleButtonProps {
-	label: string;
-	pressed: boolean;
-	disabled?: boolean;
-	/** Colors while pressed. */
-	pressedClass: string;
-	onClick: () => void;
-	children: JSX.Element;
-}
-
-/** An icon button that stays on or off. */
-export function ToggleButton(props: ToggleButtonProps) {
-	return (
-		<button
-			aria-label={props.label}
-			aria-pressed={props.pressed}
-			class={clsx(
-				"flex size-9 cursor-pointer items-center justify-center rounded-lg border transition-colors disabled:cursor-default disabled:opacity-60",
-				FOCUS,
-				props.pressed
-					? clsx("border-transparent", props.pressedClass)
-					: "border-border text-muted-foreground hover:bg-secondary hover:text-foreground"
-			)}
-			disabled={props.disabled}
-			onClick={() => props.onClick()}
-			title={props.label}
-			type="button"
-		>
-			{props.children}
-		</button>
 	);
 }
 
@@ -76,29 +38,18 @@ export function Switch(props: SwitchProps) {
 		<button
 			aria-checked={props.checked}
 			aria-label={props.label}
-			class={clsx(
-				"relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors",
-				FOCUS,
-				props.checked ? "bg-primary" : "bg-muted-foreground/40"
-			)}
+			class="g-switch"
 			onClick={() => props.onChange()}
 			role="switch"
 			title={props.label}
 			type="button"
-		>
-			<span
-				class={clsx(
-					"inline-block size-4 rounded-full bg-background shadow-sm transition-transform",
-					props.checked ? "translate-x-[18px]" : "translate-x-0.5"
-				)}
-			/>
-		</button>
+		/>
 	);
 }
 
 export function SectionTitle(props: { id?: string; children: JSX.Element }) {
 	return (
-		<h2 class="text-xs font-medium text-muted-foreground" id={props.id}>
+		<h2 class="g-label" id={props.id}>
 			{props.children}
 		</h2>
 	);
@@ -177,9 +128,9 @@ export function Logo(props: { class?: string }) {
 			<title>Gloss</title>
 			<text
 				fill="currentColor"
-				font-family="Satoshi"
+				font-family="Literata, Georgia, serif"
 				font-size="236.983"
-				font-weight="bold"
+				font-weight="500"
 				letter-spacing="-0.02em"
 				x="146"
 				y="291.239"

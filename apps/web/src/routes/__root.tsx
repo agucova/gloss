@@ -7,6 +7,7 @@ import {
 import { Authenticated, Unauthenticated } from "convex/react";
 import { lazy, Suspense } from "react";
 
+import { ExtensionSettingsSync } from "@/components/extension-settings-sync";
 import { PublicHeader } from "@/components/public-header";
 import { ThemeSync } from "@/components/theme-provider";
 import { Toaster } from "@/components/ui/sonner";
@@ -16,13 +17,15 @@ import "../index.css";
 // Its menus carry the popup library, which signed-out visitors never need.
 const Header = lazy(() => import("@/components/header"));
 
-const TanStackRouterDevtools = import.meta.env.PROD
-	? () => null
-	: lazy(() =>
-			import("@tanstack/react-router-devtools").then((m) => ({
-				default: m.TanStackRouterDevtools,
-			}))
-		);
+// Never in production, nor over what tests and screenshots look at.
+const TanStackRouterDevtools =
+	import.meta.env.PROD || navigator.webdriver
+		? () => null
+		: lazy(() =>
+				import("@tanstack/react-router-devtools").then((m) => ({
+					default: m.TanStackRouterDevtools,
+				}))
+			);
 
 export const Route = createRootRouteWithContext()({
 	component: RootComponent,
@@ -57,7 +60,8 @@ function RootComponent() {
 			<div className="flex min-h-svh flex-col">
 				<Authenticated>
 					<ThemeSync />
-					<Suspense fallback={<div className="h-14" />}>
+					<ExtensionSettingsSync />
+					<Suspense fallback={<div className="h-14 md:h-16" />}>
 						<Header />
 					</Suspense>
 				</Authenticated>

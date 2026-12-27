@@ -2,16 +2,23 @@ import type { Id } from "@convex/_generated/dataModel";
 
 import { api } from "@convex/_generated/api";
 import { cn } from "@gloss/dashboard";
+import { audiencesFor } from "@gloss/dashboard/utils/audience";
 import { useMutation } from "convex/react";
-import { Check, Clock, MoreHorizontal, Star, Tag, Trash2 } from "lucide-react";
-import { useRef, useState } from "react";
+import {
+	Bookmark,
+	Check,
+	Highlighter,
+	MoreHorizontal,
+	SquareCheck,
+	Star,
+	Tag,
+	Trash2,
+} from "lucide-react";
+import { type ReactNode, useRef, useState } from "react";
 import { toast } from "sonner";
 
-import type { BookmarkTag } from "@/components/cards";
 import type { CuriusFields } from "@/components/cards/utils";
 
-import { isStillOnCurius } from "@/components/cards/utils";
-import { Button } from "@/components/ui/button";
 import {
 	DropdownMenu,
 	DropdownMenuContent,
@@ -22,130 +29,163 @@ import {
 import { errorMessage } from "@/lib/errors";
 
 import type { Audience } from "./audience";
+import type { LibraryRow, SavedPage } from "./types";
 
-import { AudienceItems } from "./audience";
+import { AudienceItems, intendedVisibility } from "./audience";
 import {
 	canRemoveCopy,
-	deletedMessage,
-	deleteLabel,
-	useSavesToCurius,
+	copyStatus,
+	highlightDeleteLabel,
+	leavesCopyBehind,
+	useCuriusAccess,
 } from "./on-curius";
-import { deleteWithUndo } from "./pending-deletes";
+import { deleteHighlight, deletePage } from "./pending-deletes";
+import { offerRemoval, pointToCurius } from "./remove-copy";
 import { TagEditor } from "./tag-editor";
 
 /** Hidden until hover where hovering exists; always visible on touch. */
 const QUIET =
-	"text-muted-foreground transition-opacity [@media(hover:hover)]:not-group-hover:not-group-focus-within:not-aria-expanded:opacity-0";
+	"g-icon-button pointer-fine:not-group-hover:not-group-focus-within:not-aria-expanded:opacity-0";
 
-interface BookmarkActionsProps {
-	bookmark: CuriusFields & {
-		_id: Id<"bookmarks">;
-		tags?: BookmarkTag[];
-		visibility?: Audience["visibility"];
-	};
+async function run(action: () => Promise<unknown>) {
+	try {
+		await action();
+		return true;
+	} catch (error) {
+		toast.error(errorMessage(error, "That didn't save. Please try again."));
+		return false;
+	}
 }
 
-export function BookmarkActions({ bookmark }: BookmarkActionsProps) {
+interface HighlightsToggle {
+	isOpen: boolean;
+	onOpenChange: (isOpen: boolean) => void;
+}
+
+function HighlightsItem({
+	total,
+	isOpen,
+	onOpenChange,
+}: HighlightsToggle & { total: number }) {
+	if (total === 0) return null;
+	const noun = total === 1 ? "highlight" : "highlights";
+	return (
+		<DropdownMenuItem onClick={() => onOpenChange(!isOpen)}>
+			<Highlighter /> {isOpen ? "Hide" : "Show"} {noun}
+		</DropdownMenuItem>
+	);
+}
+
+interface BookmarkActionsProps extends HighlightsToggle {
+	bookmark: SavedPage;
+	highlights: LibraryRow["highlights"];
+	list: "/library" | "/read-later";
+	isSelected: boolean;
+	onSelect: () => void;
+}
+
+export function BookmarkActions({
+	bookmark,
+	highlights,
+	list,
+	isSelected,
+	onSelect,
+	...toggle
+}: BookmarkActionsProps) {
 	const [editingTags, setEditingTags] = useState(false);
 	const menuRef = useRef<HTMLButtonElement>(null);
 	const toggleReadLater = useMutation(api.bookmarks.toggleReadLater);
 	const toggleFavorite = useMutation(api.bookmarks.toggleFavorite);
 	const update = useMutation(api.bookmarks.update);
-	const savesToCurius = useSavesToCurius();
+	const access = useCuriusAccess();
 
-	const tags = bookmark.tags ?? [];
+	const { tags } = bookmark;
 	const isToRead = tags.some((tag) => tag.name === "to-read");
 	const isFavorite = tags.some((tag) => tag.name === "favorites");
-	const readLaterLabel = isToRead
-		? "Remove from Read later"
-		: "Add to Read later";
+	const isReadingList = list === "/read-later";
+	const readLaterLabel = isReadingList ? "Mark as read" : "Read later";
 
-	async function setAudience({ visibility, toCurius }: Audience) {
-		await run(() => update({ id: bookmark._id, visibility, toCurius }));
-		if (!toCurius && bookmark.toCurius && bookmark.curius?.state === "sent") {
-			toast("This is still on Curius.", {
-				duration: 10_000,
-				action: {
-					label: "Open Curius",
-					onClick: () =>
-						window.open("https://curius.app", "_blank", "noopener"),
-				},
+	async function setAudience(audience: Audience) {
+		const { visibility, toCurius } = audience;
+		const isSaved = await run(() =>
+			update({ id: bookmark._id, visibility, toCurius })
+		);
+		if (!isSaved || !leavesCopyBehind(bookmark, audience)) return;
+		if (canRemoveCopy(bookmark, access)) {
+			offerRemoval("This is still on Curius.", { bookmarkId: bookmark._id });
+		} else {
+			pointToCurius();
+		}
+	}
+
+	async function changeReadLater() {
+		const toggle = () => toggleReadLater({ id: bookmark._id });
+		if (!(await run(toggle))) return;
+		// The filled icon says it was added. A row that leaves needs a way back.
+		if (isReadingList) {
+			toast("Marked as read", {
+				action: { label: "Undo", onClick: () => void run(toggle) },
 			});
 		}
 	}
 
-	async function run(action: () => Promise<unknown>, done?: string) {
-		try {
-			await action();
-			if (done) toast(done);
-		} catch {
-			toast.error("That didn't save. Please try again.");
-		}
-	}
-
 	return (
-		<div className="flex shrink-0 items-center">
-			<Button
+		<>
+			<button
 				aria-label={readLaterLabel}
-				className={cn(!isToRead && QUIET)}
-				onClick={() =>
-					run(
-						() => toggleReadLater({ id: bookmark._id }),
-						isToRead ? "Removed from Read later" : "Added to Read later"
-					)
-				}
-				size="icon-sm"
+				aria-pressed={isReadingList ? undefined : isToRead}
+				className={cn(isToRead && !isReadingList ? "g-icon-button" : QUIET)}
+				data-key="r"
+				onClick={() => void changeReadLater()}
 				title={readLaterLabel}
-				variant="ghost"
+				type="button"
 			>
-				{isToRead ? <Check /> : <Clock />}
-			</Button>
+				{isReadingList ? (
+					<Check aria-hidden="true" className="size-4.5" />
+				) : (
+					<Bookmark aria-hidden="true" className="size-4" />
+				)}
+			</button>
 			<DropdownMenu>
 				<DropdownMenuTrigger
-					render={
-						<Button
-							aria-label="More actions"
-							className={QUIET}
-							ref={menuRef}
-							size="icon-sm"
-							variant="ghost"
-						/>
-					}
+					aria-label="More"
+					className={QUIET}
+					ref={menuRef}
+					title="More"
 				>
-					<MoreHorizontal />
+					<MoreHorizontal aria-hidden="true" className="size-4.5" />
 				</DropdownMenuTrigger>
 				<DropdownMenuContent align="end">
+					<HighlightsItem {...toggle} total={highlights.total} />
+					<DropdownMenuItem onClick={() => setEditingTags(true)}>
+						<Tag /> Edit tags
+					</DropdownMenuItem>
 					<DropdownMenuItem
 						onClick={() => run(() => toggleFavorite({ id: bookmark._id }))}
 					>
 						<Star className={cn(isFavorite && "fill-current")} />
-						{isFavorite ? "Remove favorite" : "Favorite"}
+						{isFavorite ? "Remove from favorites" : "Add to favorites"}
 					</DropdownMenuItem>
-					<DropdownMenuItem onClick={() => setEditingTags(true)}>
-						<Tag /> Edit tags
+					<DropdownMenuItem onClick={onSelect}>
+						<SquareCheck /> {isSelected ? "Deselect" : "Select"}
 					</DropdownMenuItem>
 					<DropdownMenuSeparator />
 					<AudienceItems
 						// Pages to read later never go to Curius.
 						offersCurius={
-							savesToCurius && bookmark.importSource !== "curius" && !isToRead
+							access.sends && bookmark.importSource !== "curius" && !isToRead
 						}
+						curiusStatus={copyStatus(bookmark, access)}
 						onSelect={(audience) => void setAudience(audience)}
-						isStillOnCurius={isStillOnCurius(bookmark)}
 						toCurius={bookmark.toCurius === true}
-						visibility={bookmark.visibility}
+						visibility={intendedVisibility(bookmark)}
 					/>
 					<DropdownMenuSeparator />
 					<DropdownMenuItem
-						onClick={() =>
-							deleteWithUndo(
-								{ kind: "bookmark", id: bookmark._id },
-								deletedMessage("bookmark", bookmark, savesToCurius)
-							)
-						}
+						onClick={() => void deletePage(bookmark, highlights, access)}
 						variant="destructive"
 					>
-						<Trash2 /> {deleteLabel(bookmark, savesToCurius)}
+						<Trash2 /> Delete
 					</DropdownMenuItem>
 				</DropdownMenuContent>
 			</DropdownMenu>
@@ -156,7 +196,54 @@ export function BookmarkActions({ bookmark }: BookmarkActionsProps) {
 				open={editingTags}
 				tags={tags}
 			/>
-		</div>
+		</>
+	);
+}
+
+/** For a page that was highlighted but never saved. */
+export function UnsavedActions({
+	row,
+	...highlights
+}: HighlightsToggle & { row: LibraryRow }) {
+	const create = useMutation(api.bookmarks.create);
+
+	async function save() {
+		try {
+			const { visibility } = await create({
+				url: row.url,
+				title: row.title,
+				favicon: row.favicon,
+			});
+			const audience = audiencesFor(false).find(
+				(option) => option.visibility === visibility
+			);
+			toast(`Saved. ${audience?.label ?? ""}`.trim());
+		} catch (error) {
+			toast.error(errorMessage(error, "Couldn't save this page."));
+		}
+	}
+
+	const saveItem = (
+		<DropdownMenuItem onClick={() => void save()}>
+			<Bookmark /> Save this page
+		</DropdownMenuItem>
+	);
+	// A single highlight is all there is to act on, so there's no need to open it.
+	const [only] = row.highlights.items;
+	if (only && row.highlights.total === 1 && !highlights.isOpen) {
+		return <HighlightActions highlight={only}>{saveItem}</HighlightActions>;
+	}
+
+	return (
+		<DropdownMenu>
+			<DropdownMenuTrigger aria-label="More" className={QUIET} title="More">
+				<MoreHorizontal aria-hidden="true" className="size-4.5" />
+			</DropdownMenuTrigger>
+			<DropdownMenuContent align="end">
+				<HighlightsItem {...highlights} total={row.highlights.total} />
+				{saveItem}
+			</DropdownMenuContent>
+		</DropdownMenu>
 	);
 }
 
@@ -165,14 +252,18 @@ interface HighlightActionsProps {
 		_id: Id<"highlights">;
 		visibility: Audience["visibility"];
 	};
+	/** Menu items to put first. */
+	children?: ReactNode;
 }
 
-export function HighlightActions({ highlight }: HighlightActionsProps) {
+export function HighlightActions({
+	highlight,
+	children,
+}: HighlightActionsProps) {
 	const update = useMutation(api.highlights.update);
-
-	const removeCopy = useMutation(api.curius.removeCopy);
-	const savesToCurius = useSavesToCurius();
-	async function setAudience({ visibility, toCurius }: Audience) {
+	const access = useCuriusAccess();
+	async function setAudience(audience: Audience) {
+		const { visibility, toCurius } = audience;
 		try {
 			await update({ id: highlight._id, visibility, toCurius });
 		} catch (error) {
@@ -184,56 +275,45 @@ export function HighlightActions({ highlight }: HighlightActionsProps) {
 			);
 			return;
 		}
-		if (!toCurius && canRemoveCopy(highlight, savesToCurius)) {
-			toast("This is still on Curius.", {
-				duration: 10_000,
-				action: { label: "Remove it there", onClick: () => void remove() },
+		if (!leavesCopyBehind(highlight, audience)) return;
+		if (canRemoveCopy(highlight, access)) {
+			offerRemoval("This is still on Curius.", {
+				highlightId: highlight._id,
 			});
-		}
-	}
-
-	async function remove() {
-		try {
-			await removeCopy({ highlightId: highlight._id });
-			toast("It's being removed from Curius.");
-		} catch (error) {
-			toast.error(errorMessage(error, "Couldn't remove it from Curius."));
+		} else {
+			pointToCurius();
 		}
 	}
 
 	return (
 		<DropdownMenu>
 			<DropdownMenuTrigger
-				render={
-					<Button
-						aria-label="Highlight actions"
-						className={QUIET}
-						size="icon-sm"
-						variant="ghost"
-					/>
-				}
+				aria-label="Highlight actions"
+				className={QUIET}
+				title="Highlight actions"
 			>
-				<MoreHorizontal />
+				<MoreHorizontal aria-hidden="true" className="size-4.5" />
 			</DropdownMenuTrigger>
 			<DropdownMenuContent align="end">
+				{children && (
+					<>
+						{children}
+						<DropdownMenuSeparator />
+					</>
+				)}
 				<AudienceItems
-					offersCurius={savesToCurius && highlight.importSource !== "curius"}
+					offersCurius={access.sends && highlight.importSource !== "curius"}
 					onSelect={(audience) => void setAudience(audience)}
-					isStillOnCurius={isStillOnCurius(highlight)}
+					curiusStatus={copyStatus(highlight, access)}
 					toCurius={highlight.toCurius === true}
 					visibility={highlight.visibility}
 				/>
 				<DropdownMenuSeparator />
 				<DropdownMenuItem
-					onClick={() =>
-						deleteWithUndo(
-							{ kind: "highlight", id: highlight._id },
-							deletedMessage("highlight", highlight, savesToCurius)
-						)
-					}
+					onClick={() => deleteHighlight(highlight, access)}
 					variant="destructive"
 				>
-					<Trash2 /> {deleteLabel(highlight, savesToCurius)}
+					<Trash2 /> {highlightDeleteLabel(highlight, access)}
 				</DropdownMenuItem>
 			</DropdownMenuContent>
 		</DropdownMenu>

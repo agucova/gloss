@@ -1,91 +1,71 @@
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
-import { LandingFooter } from "@/components/landing/landing-footer";
 import { PaperShell } from "@/components/landing/paper-shell";
+import { LEAD, TEXT_LINK, TITLE } from "@/components/page";
 
 interface LegalPageProps {
-	eyebrow: string;
 	title: string;
 	lead?: string;
 	/** Markdown body (no top-level h1; use `title` instead). */
 	content: string;
 }
 
-export function LegalPage({ eyebrow, title, lead, content }: LegalPageProps) {
+export function LegalPage({ title, lead, content }: LegalPageProps) {
 	return (
 		<PaperShell>
-			<header className="flex flex-col gap-5 pb-10">
-				<span className="text-[11px] font-medium tracking-[0.14em] text-landing-ink-muted uppercase">
-					{eyebrow}
-				</span>
-				<h1 className="font-display text-[clamp(2.25rem,5vw,3.5rem)] leading-[1.08] tracking-[-0.015em] text-landing-ink">
-					{title}
-				</h1>
-				{lead ? (
-					<p className="max-w-[58ch] text-[15px] leading-relaxed text-landing-ink-muted sm:text-base">
-						{lead}
-					</p>
-				) : null}
+			<header className="pb-6">
+				<h1 className={TITLE}>{title}</h1>
+				{lead && <p className={`mt-3 ${LEAD}`}>{lead}</p>}
 			</header>
 
-			<article className="legal-prose pb-16">
+			<article>
 				<Markdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
 					{content}
 				</Markdown>
 			</article>
-
-			<LandingFooter />
 		</PaperShell>
 	);
 }
 
 const markdownComponents = {
 	h1: ({ children }: { children?: React.ReactNode }) => (
-		<h2 className="mt-14 mb-5 scroll-mt-20 font-display text-[clamp(1.5rem,3vw,2rem)] leading-tight tracking-[-0.015em] text-landing-ink">
+		<h2 className="mt-12 mb-3 font-display text-[1.375rem] leading-[1.28] font-medium text-balance">
 			{children}
 		</h2>
 	),
 	h2: ({ children }: { children?: React.ReactNode }) => (
-		<h2 className="mt-14 mb-5 scroll-mt-20 font-display text-[clamp(1.5rem,3vw,2rem)] leading-tight tracking-[-0.015em] text-landing-ink">
+		<h2 className="mt-12 mb-3 font-display text-[1.375rem] leading-[1.28] font-medium text-balance">
 			{children}
 		</h2>
 	),
 	h3: ({ children }: { children?: React.ReactNode }) => (
-		<h3 className="mt-10 mb-3 font-sans text-[17px] font-medium tracking-[-0.005em] text-landing-ink">
-			{children}
-		</h3>
+		<h3 className="mt-8 mb-2 text-base font-semibold">{children}</h3>
 	),
 	h4: ({ children }: { children?: React.ReactNode }) => (
-		<h4 className="mt-8 mb-2 font-sans text-[15px] font-medium tracking-[0.08em] text-landing-ink-muted uppercase">
-			{children}
-		</h4>
+		<h4 className="mt-6 mb-2 text-body font-semibold">{children}</h4>
 	),
 	p: ({ children }: { children?: React.ReactNode }) => (
-		<p className="my-4 text-[15.5px] leading-[1.75] text-landing-ink-muted">
-			{children}
-		</p>
+		<p className="my-3.5 text-base leading-[1.65]">{children}</p>
 	),
 	strong: ({ children }: { children?: React.ReactNode }) => (
-		<strong className="font-medium text-landing-ink">{children}</strong>
+		<strong className="font-semibold">{children}</strong>
 	),
 	em: ({ children }: { children?: React.ReactNode }) => (
-		<em className="text-landing-ink italic">{children}</em>
+		<em className="font-display italic">{children}</em>
 	),
 	ul: ({ children }: { children?: React.ReactNode }) => (
-		<ul className="my-5 space-y-2 pl-0 text-[15.5px] leading-[1.7] text-landing-ink-muted marker:text-landing-ink-subtle">
+		<ul className="my-4 list-disc space-y-2 pl-5 text-base leading-[1.6] marker:text-soft">
 			{children}
 		</ul>
 	),
 	ol: ({ children }: { children?: React.ReactNode }) => (
-		<ol className="my-5 list-decimal space-y-2 pl-6 text-[15.5px] leading-[1.7] text-landing-ink-muted marker:text-landing-ink-subtle">
+		<ol className="my-4 list-decimal space-y-2 pl-6 text-base leading-[1.6] marker:text-soft">
 			{children}
 		</ol>
 	),
 	li: ({ children }: { children?: React.ReactNode }) => (
-		<li className="relative pl-6 before:absolute before:top-[0.9em] before:left-0 before:h-px before:w-3 before:bg-landing-rule">
-			{children}
-		</li>
+		<li className="pl-1">{children}</li>
 	),
 	a: ({ children, href }: { children?: React.ReactNode; href?: string }) => {
 		const isExternal =
@@ -96,43 +76,41 @@ const markdownComponents = {
 				{...(isExternal
 					? { target: "_blank", rel: "noopener noreferrer" }
 					: {})}
-				className="text-landing-ink underline decoration-landing-rule decoration-1 underline-offset-[3px] transition-colors hover:decoration-landing-ink"
+				className={`wrap-anywhere ${TEXT_LINK}`}
 			>
 				{children}
 			</a>
 		);
 	},
 	blockquote: ({ children }: { children?: React.ReactNode }) => (
-		<blockquote className="my-8 border-l-2 border-highlight-own bg-landing-surface-2 py-4 pr-4 pl-5 text-[14.5px] leading-relaxed text-landing-ink-muted">
+		<blockquote className="my-6 rounded-lg bg-wash px-5 py-1">
 			{children}
 		</blockquote>
 	),
-	hr: () => <hr className="my-14 border-0 border-t border-landing-rule" />,
+	hr: () => <hr className="my-10 border-0 border-t border-rule" />,
 	code: ({ children }: { children?: React.ReactNode }) => (
-		<code className="rounded-sm bg-landing-surface-2 px-1.5 py-0.5 font-mono text-[0.88em] text-landing-ink">
+		<code className="rounded-sm bg-wash px-1.5 py-0.5 font-mono text-[0.88em] text-ink">
 			{children}
 		</code>
 	),
 	table: ({ children }: { children?: React.ReactNode }) => (
 		<div className="my-8 overflow-x-auto">
-			<table className="w-full border-collapse text-left text-[14px] leading-relaxed">
+			<table className="w-full border-collapse text-left text-body">
 				{children}
 			</table>
 		</div>
 	),
 	thead: ({ children }: { children?: React.ReactNode }) => (
-		<thead className="border-b border-landing-rule">{children}</thead>
+		<thead className="border-b border-rule">{children}</thead>
 	),
 	tbody: ({ children }: { children?: React.ReactNode }) => (
-		<tbody className="divide-y divide-landing-rule">{children}</tbody>
+		<tbody className="divide-y divide-rule">{children}</tbody>
 	),
 	tr: ({ children }: { children?: React.ReactNode }) => <tr>{children}</tr>,
 	th: ({ children }: { children?: React.ReactNode }) => (
-		<th className="px-3 py-3 text-[11px] font-medium tracking-[0.1em] text-landing-ink-muted uppercase">
-			{children}
-		</th>
+		<th className="px-3 py-3 text-meta font-semibold">{children}</th>
 	),
 	td: ({ children }: { children?: React.ReactNode }) => (
-		<td className="px-3 py-3 align-top text-landing-ink-muted">{children}</td>
+		<td className="px-3 py-3 align-top">{children}</td>
 	),
 };

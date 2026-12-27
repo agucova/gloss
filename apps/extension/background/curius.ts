@@ -17,6 +17,9 @@ const LOGIN_URL = `${CURIUS_URL}/login`;
 /** How long to watch for a login after the user pressed Connect. */
 const LOGIN_WINDOW_MS = 10 * 60 * 1000;
 
+/** Where Chrome and Firefox keep the cookies of private windows. */
+const PRIVATE_COOKIES = new Set(["1", "firefox-private"]);
+
 const ATTEMPT_KEY = "curius.attempt";
 const SEEN_KEY = "curius.seen";
 
@@ -165,6 +168,7 @@ export function watchForLogin(): void {
 	browser.cookies.onChanged.addListener(({ cookie, removed }) => {
 		const isCurius = cookie.domain.replace(/^\./, "") === "curius.app";
 		if (removed || !isCurius || !isSessionCookie(cookie.name)) return;
+		if (PRIVATE_COOKIES.has(cookie.storeId)) return;
 		void finishAttempt(toSession(cookie));
 	});
 }

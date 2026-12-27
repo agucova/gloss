@@ -37,9 +37,14 @@ export type Friend = FunctionReturnType<
 	typeof api.friendships.searchFriends
 >[number];
 
-export type UserSettings = NonNullable<
+type ServerSettings = NonNullable<
 	FunctionReturnType<typeof api.users.getSettings>
 >;
+export type UserSettings = Omit<ServerSettings, "curiusSync"> & {
+	/** Whether Curius can be reached now; null if not connected. Left out when
+	 * that isn't known, which is not the same as "ok". */
+	curiusSync?: ServerSettings["curiusSync"];
+};
 
 /**
  * Message types for content ↔ background communication.
@@ -109,6 +114,8 @@ export type Message =
 			visibility?: "public" | "friends" | "private";
 			/** Required, so that no way of saving can forget to decide. */
 			toCurius: boolean;
+			/** Saved without being asked: for 30 seconds only its owner sees it. */
+			hold?: boolean;
 	  }
 	| {
 			type: "UPDATE_BOOKMARK";
@@ -116,6 +123,7 @@ export type Message =
 			title?: string;
 			description?: string;
 			tags?: string[];
+			visibility?: "public" | "friends" | "private";
 			toCurius?: boolean;
 	  }
 	| { type: "DELETE_BOOKMARK"; id: Id<"bookmarks"> }
@@ -128,7 +136,8 @@ export type Message =
 			type: "UPDATE_THEME_PREFERENCE";
 			themePreference: "light" | "dark" | "system";
 	  }
-	| { type: "CURIUS_GET_STATUS" }
+	/** From a private window, it doesn't set off a refresh of friends' activity. */
+	| { type: "CURIUS_GET_STATUS"; fromPrivateWindow?: boolean }
 	/** Has this browser been signed in to Curius? */
 	| { type: "CURIUS_SEEN" }
 	/** Has to be sent directly from a click. */
@@ -142,8 +151,18 @@ export type Message =
 	 * Curius, so that takes the web app's own settings.
 	 */
 	| { type: "CURIUS_SET_SEND_NEW_SAVES"; on: false }
-	/** Delete from Curius a highlight Gloss saved there. Pages can't be. */
-	| { type: "CURIUS_REMOVE_COPY"; item: { highlightId: Id<"highlights"> } };
+	/** Delete from Curius something Gloss put there. */
+	| {
+			type: "CURIUS_REMOVE_COPY";
+			item:
+				| { highlightId: Id<"highlights"> }
+				| { bookmarkId: Id<"bookmarks"> }
+				/** A page nothing in Gloss stands for any more. */
+				| { urlHash: string };
+	  };
+
+/** A page that is on Curius only because of Gloss, and could be removed. */
+export type LeftOnCurius = { urlHash: string } | null;
 
 /** Messages a surface sends to the content script of one tab. */
 export type TabMessage =
@@ -190,7 +209,9 @@ type MessageResponseMap = {
 	LOAD_CURIUS_BRIDGE: { highlights: BridgeHighlight[] } | ErrorResponse;
 	CREATE_HIGHLIGHT: { highlight: HighlightDoc } | ErrorResponse;
 	UPDATE_HIGHLIGHT: { highlight: HighlightDoc } | ErrorResponse;
-	DELETE_HIGHLIGHT: { success: boolean } | ErrorResponse;
+	DELETE_HIGHLIGHT:
+		| { success: boolean; leftOnCurius: LeftOnCurius }
+		| ErrorResponse;
 	GET_AUTH_STATUS: {
 		authenticated: boolean;
 		user?: { _id: Id<"users">; name: string };
@@ -212,9 +233,13 @@ type MessageResponseMap = {
 		| { bookmarked: true; bookmark: NonNullable<BookmarkStatus> }
 		| { bookmarked: false; bookmark: null }
 		| ErrorResponse;
-	SAVE_BOOKMARK: { bookmark: Bookmark } | ErrorResponse;
+	SAVE_BOOKMARK:
+		/** With `alreadySaved`, it was there before, and nothing changed. */
+		{ bookmark: Bookmark; alreadySaved: boolean } | ErrorResponse;
 	UPDATE_BOOKMARK: { bookmark: Bookmark } | ErrorResponse;
-	DELETE_BOOKMARK: { success: boolean } | ErrorResponse;
+	DELETE_BOOKMARK:
+		| { success: boolean; leftOnCurius: LeftOnCurius }
+		| ErrorResponse;
 	GET_USER_TAGS: { tags: Tag[] } | ErrorResponse;
 	TOGGLE_FAVORITE: { favorited: boolean; bookmark: Bookmark } | ErrorResponse;
 	TOGGLE_READ_LATER: { toRead: boolean; bookmark: Bookmark } | ErrorResponse;
@@ -240,12 +265,16 @@ type MessageResponseMap = {
 					| "changed"
 					/** Not signed in to Gloss in the extension. */
 					| "signed_out"
+					/** The extension has one account, and it isn't for those. */
+					| "private_window"
 					| "failed";
 		  };
 	CURIUS_CANCEL: { ok: true };
 	CURIUS_MARK_FIRST_SEND_SHOWN: { success: boolean } | ErrorResponse;
 	CURIUS_SET_SEND_NEW_SAVES: { success: boolean } | ErrorResponse;
-	CURIUS_REMOVE_COPY: { success: boolean } | ErrorResponse;
+	CURIUS_REMOVE_COPY:
+		| { success: boolean; leftOnCurius: LeftOnCurius }
+		| ErrorResponse;
 };
 
 export type MessageResponse<T extends Message["type"]> = MessageResponseMap[T];

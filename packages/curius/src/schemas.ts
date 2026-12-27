@@ -49,18 +49,48 @@ export const bookmarkSchema = z.object({
 
 export const highlightSchema = libraryHighlightSchema;
 
-/** `bookmark.getByUrl`. Null when the page isn't saved. Unconfirmed. */
-export const savedPageSchema = z
+/**
+ * `bookmark.getByUrl`, seen live on 2026-12-27. Answers for any page Curius
+ * knows, whoever saved it: `bookmark` is the signed-in account's own save, and
+ * null if there is none. The whole answer is null for a page nobody saved.
+ */
+export const knownPageSchema = z
 	.object({
 		link: z.object({ id }),
-		highlights: z.array(z.unknown()).default([]),
+		bookmark: z
+			.object({
+				/** Not the link's id. This one is for deleting. */
+				id,
+				createdAt: nullableText,
+				// What the user may have added. Missing or odd isn't the same as
+				// empty: see `isUntouched` in client.ts.
+				note: z.unknown().optional(),
+				isFavorite: z.unknown().optional(),
+				isToRead: z.unknown().optional(),
+				tags: z.unknown().optional(),
+			})
+			.nullable(),
+		highlights: z.array(z.unknown()).nullish(),
 	})
 	.nullish();
 
-/** `bookmark.create`. Read from Curius' own code, not yet seen live. */
+export const pageHighlightSchema = z.object({
+	id,
+	text: z.string(),
+	/** Whose it is. The list mixes everyone's. */
+	userId: z.string(),
+});
+
+/** `bookmark.delete`, seen live on 2026-12-27. */
+export const deletedSchema = z.object({ success: z.literal(true) });
+
+/** `bookmark.create`, seen live on 2026-12-27. */
 export const createdBookmarkSchema = z.object({ link: z.object({ id }) });
 
-/** `highlight.saveSnippet`. Read from Curius' own code, not yet seen live. */
+/**
+ * `highlight.saveSnippet`, seen live on 2026-12-27. Also saves the page, which
+ * stays when the highlight is deleted.
+ */
 export const createdHighlightSchema = z.object({ id });
 
 export const searchEntrySchema = linkSchema;
@@ -76,7 +106,7 @@ export const followingRecentSchema = z.object({
 	link: z.object({ url: z.string(), title: nullableText }),
 });
 
-/** An entry of `user.following`. Its element shape is unconfirmed. */
+/** An entry of `user.following`. Curius leaves `imageUrl` out for now. */
 export const followedUserSchema = z.object({
 	id,
 	name: z.string(),

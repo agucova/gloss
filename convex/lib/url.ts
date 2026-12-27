@@ -139,6 +139,20 @@ export function parseWebUrl(raw: string): string {
 }
 
 /** Text a bookmark is found by. */
+export function highlightSearchContent(highlight: {
+	text: string;
+	title?: string;
+	url: string;
+}): string {
+	return [
+		highlight.text,
+		highlight.title?.trim().slice(0, LIMITS.title),
+		extractDomain(highlight.url),
+	]
+		.filter(Boolean)
+		.join(" ");
+}
+
 export function bookmarkSearchContent(bookmark: {
 	title?: string;
 	description?: string;

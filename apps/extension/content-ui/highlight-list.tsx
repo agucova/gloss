@@ -10,14 +10,17 @@ import type { HighlightManager, PlacedHighlight } from "@gloss/anchoring";
 
 import { createMemo, For, onCleanup, onMount, Show } from "solid-js";
 
+import { Face } from "./face";
 import { truncate } from "./format";
 import { CloseIcon } from "./icons";
 import { detailsOf } from "./session";
 import {
 	comments,
+	corner,
 	currentUserId,
 	incomplete,
 	listOpen,
+	notesVisible,
 	placements,
 	setListOpen,
 } from "./store";
@@ -27,6 +30,7 @@ const PREVIEW_LENGTH = 140;
 export function HighlightList(props: {
 	manager: HighlightManager;
 	onOpen: (id: string) => void;
+	onShowNotes: (visible: boolean) => void;
 }) {
 	const placed = createMemo(() => {
 		placements();
@@ -59,6 +63,7 @@ export function HighlightList(props: {
 					unplaced={unplaced()}
 					manager={props.manager}
 					onOpen={props.onOpen}
+					onShowNotes={props.onShowNotes}
 				/>
 			</Show>
 		</Show>
@@ -70,7 +75,7 @@ function describeItem({ highlight }: PlacedHighlight): string {
 	const author = userId === currentUserId() ? "You" : userName;
 	const count = comments().get(highlight.id)?.length ?? 0;
 	if (count === 0) return author;
-	return `${author} \u00B7 ${count} ${count === 1 ? "note" : "notes"}`;
+	return `${author} \u00B7 ${count} ${count === 1 ? "comment" : "comments"}`;
 }
 
 function List(props: {
@@ -78,16 +83,22 @@ function List(props: {
 	unplaced: string[];
 	manager: HighlightManager;
 	onOpen: (id: string) => void;
+	onShowNotes: (visible: boolean) => void;
 }) {
 	// oxlint-disable-next-line no-unassigned-vars -- assigned by ref={root}
 	let root!: HTMLDivElement;
 	onMount(() => root.focus());
+	const hasNotes = () =>
+		props.placed.some(({ highlight }) => {
+			const notes = comments().get(highlight.id);
+			return notes === null || (notes?.length ?? 0) > 0;
+		});
 	onCleanup(() => props.manager.setEmphasis("hover", null));
 
 	return (
 		<div
 			ref={root}
-			class="gloss-panel gloss-list"
+			class={`gloss-panel gloss-list gloss-${corner()}`}
 			// oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- <dialog> closes and moves focus on its own terms
 			role="dialog"
 			aria-label="Highlights on this page"
@@ -100,13 +111,28 @@ function List(props: {
 				<strong class="gloss-panel-title">Highlights on this page</strong>
 				<button
 					type="button"
-					class="gloss-icon-button"
+					class="g-icon-button"
 					aria-label="Close"
 					on:click={() => setListOpen(false)}
 				>
 					<CloseIcon />
 				</button>
 			</header>
+			<Show when={hasNotes()}>
+				<label class="gloss-setting">
+					<span>Show comments beside the text</span>
+					<input
+						type="checkbox"
+						role="switch"
+						class="g-switch"
+						checked={notesVisible()}
+						aria-checked={notesVisible()}
+						on:change={(event) =>
+							props.onShowNotes(event.currentTarget.checked)
+						}
+					/>
+				</label>
+			</Show>
 			<div class="gloss-notes">
 				<For each={props.placed}>
 					{(item) => (
@@ -121,10 +147,18 @@ function List(props: {
 								props.onOpen(item.highlight.id);
 							}}
 						>
-							<span>
+							<span class="gloss-list-passage">
 								{truncate(detailsOf(item.highlight).text, PREVIEW_LENGTH)}
 							</span>
-							<span class="gloss-muted">{describeItem(item)}</span>
+							<span class="gloss-list-person">
+								<Face
+									personId={detailsOf(item.highlight).personId}
+									name={detailsOf(item.highlight).userName}
+									image={detailsOf(item.highlight).userImage}
+									size={16}
+								/>
+								{describeItem(item)}
+							</span>
 						</button>
 					)}
 				</For>

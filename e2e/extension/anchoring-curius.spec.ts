@@ -10,6 +10,7 @@ import {
 	expectHighlights,
 	openArticle,
 	openHighlight,
+	selectText,
 	waitForGloss,
 } from "../fixtures/highlights";
 
@@ -38,7 +39,7 @@ async function fakeCurius(
 async function connect(user: TestUser, graceMs: number): Promise<void> {
 	await fakeCurius(user, {
 		savingToCurius: true,
-		timings: { graceMs },
+		timings: { graceMs, loginRecheckMs: 500 },
 		account: {
 			id: `fake-${user.username}`,
 			name: user.name,
@@ -71,7 +72,13 @@ test("a highlight goes to Curius, and can be taken back", async ({
 	await connect(ada, 500);
 	await signIn(context, ada);
 	await openArticle(page, articleUrl());
-	await createHighlight(page, PASSAGE);
+	await selectText(page, PASSAGE);
+	const toolbar = page.getByRole("toolbar", { name: "Gloss" });
+	await expect(toolbar.locator("option:checked")).toHaveText(
+		"Friends and Curius"
+	);
+	await toolbar.getByRole("button", { name: "Highlight" }).click();
+	await expectHighlights(page, [PASSAGE]);
 
 	const status = page.getByRole("status");
 	await expect(status).toContainText(
@@ -95,15 +102,39 @@ test("a highlight goes to Curius, and can be taken back", async ({
 	await audience.selectOption("Only me");
 	await expect(panel).toContainText("This is still on Curius.");
 	await panel.getByRole("button", { name: "Remove it there" }).click();
-	await expect(panel).not.toContainText("still on Curius");
+	await expect(panel).toContainText("Removing it from Curius");
 	await expect.poll(() => procedures(ada)).toContain("highlight.delete");
 	await expectHighlights(page, [PASSAGE]);
+
+	await expect(status).toContainText("Its page is still on Curius.");
+	await status.getByRole("button", { name: "Dismiss" }).click();
 
 	// The announcement appears once, ever.
 	await panel.getByRole("button", { name: "Close" }).click();
 	await createHighlight(page, OTHER_PASSAGE);
 	await page.waitForTimeout(1000);
 	await expect(status).toBeEmpty();
+});
+
+test("one highlight can be kept off Curius before it is made", async ({
+	context,
+	page,
+	newUser,
+}) => {
+	const ada = await newUser("Ada");
+	await connect(ada, 0);
+	await signIn(context, ada);
+	await openArticle(page, articleUrl());
+	await selectText(page, PASSAGE);
+	const toolbar = page.getByRole("toolbar", { name: "Gloss" });
+	await toolbar.getByRole("combobox").selectOption("Gloss friends");
+	await toolbar.getByRole("button", { name: "Highlight" }).click();
+	await expectHighlights(page, [PASSAGE]);
+	await createHighlight(page, OTHER_PASSAGE);
+	await expect.poll(() => procedures(ada)).toContain("highlight.saveSnippet");
+	const { writes } = await fakeCurius(ada);
+	expect(JSON.stringify(writes)).toContain(OTHER_PASSAGE);
+	expect(JSON.stringify(writes)).not.toContain(PASSAGE);
 });
 
 test("turning it off from the first save keeps that save away", async ({
@@ -156,6 +187,63 @@ test("deleting covers the copy on Curius, and says so", async ({
 		.click();
 	await expectHighlights(page, []);
 	await expect.poll(() => procedures(ada)).toContain("highlight.delete");
+
+	// Curius had saved the page too, and that needs a word of its own.
+	const status = page.getByRole("status");
+	await expect(status).toContainText("Its page is still on Curius.");
+	await status.getByRole("button", { name: "Remove it there" }).click();
+	await expect(status).toContainText("Removing it from Curius.");
+	await expect
+		.poll(async () => (await procedures(ada)).at(-1), { timeout: 20_000 })
+		.toBe("bookmark.delete");
+});
+
+test("someone who stopped sending can still take a copy back", async ({
+	context,
+	page,
+	newUser,
+}) => {
+	const ada = await newUser("Ada");
+	await connect(ada, 200);
+	await signIn(context, ada);
+	await openArticle(page, articleUrl());
+	await createHighlight(page, PASSAGE);
+	await expect.poll(() => procedures(ada)).toContain("highlight.saveSnippet");
+	await ada.client.mutation(api.curius.setSendNewSaves, { on: false });
+	await fakeCurius(ada, { failWith: 401 });
+
+	await page.reload();
+	await waitForGloss(page);
+	const panel = await openHighlight(page, PASSAGE);
+	const audience = panel.getByRole("combobox");
+	await audience.selectOption("Only me");
+	await expect(panel).toContainText("This is still on Curius.");
+	await panel.getByRole("button", { name: "Remove it there" }).click();
+	await expect(panel).toContainText(/Removing it from|Still public on Curius/);
+	await expect
+		.poll(
+			async () => {
+				const settings = await ada.client.query(api.users.getSettings, {});
+				return settings?.curiusSync;
+			},
+			{ timeout: 30_000 }
+		)
+		.toBe("login");
+	await page.reload();
+	await waitForGloss(page);
+	await expect(await openHighlight(page, PASSAGE)).toContainText(
+		"Still public on Curius. Log in and we'll remove it."
+	);
+	await page.getByRole("button", { name: "Delete highlight" }).click();
+	const confirm = page.getByRole("button", {
+		name: "Confirm: Delete from Gloss and Curius",
+	});
+	// The whole question fits in the panel.
+	const box = (await confirm.boundingBox())!;
+	const outer = (await panel.boundingBox())!;
+	expect(box.x + box.width).toBeLessThan(outer.x + outer.width);
+	await confirm.click();
+	await expectHighlights(page, []);
 });
 
 test("Curius is never mentioned to someone who has not agreed", async ({

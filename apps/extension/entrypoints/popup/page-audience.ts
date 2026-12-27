@@ -24,6 +24,14 @@ export function confirmedSettings(
 		: null;
 }
 
+/** The choice that is safe to offer whatever the person's settings are. */
+const ONLY_ME = audiences(null).slice(0, 1);
+
+/** The choices where Gloss doesn't check pages, which start at "Only me". */
+export function quietPageAudiences(settings: UserSettings | null): Audience[] {
+	return settings ? audiences(settings) : ONLY_ME;
+}
+
 /** The choices for a page. Empty while we don't know the person's settings. */
 export function pageAudiences(settings: UserSettings | null): Audience[] {
 	return settings ? audiences(settings) : [];
@@ -48,11 +56,34 @@ export function currentAudience(
 	);
 }
 
+/** What a saved page can be changed to. */
+export function savedPageAudiences(
+	settings: UserSettings | null,
+	/** Whether it can go to Curius at all: not imported, not for later. */
+	sendable: boolean
+): Audience[] {
+	return pageAudiences(settings).filter(
+		({ toCurius }) => sendable || !toCurius
+	);
+}
+
+/** When a page was saved, for "Saved ___". */
+export function savedWhen(savedAt: number, now = new Date()): string {
+	const date = new Date(savedAt);
+	if (date.toDateString() === now.toDateString()) return "today";
+	return date.toLocaleDateString(undefined, {
+		day: "numeric",
+		month: "short",
+		year: date.getFullYear() === now.getFullYear() ? undefined : "numeric",
+	});
+}
+
 /** What to send to save a page for this audience. */
 export function saveRequest(
 	page: PageMetadata,
 	tags: string[],
-	audience: Audience | null
+	audience: Audience | null,
+	hold = false
 ) {
 	return {
 		type: "SAVE_BOOKMARK" as const,
@@ -69,5 +100,6 @@ export function saveRequest(
 		visibility: audience?.visibility,
 		// Something to read later isn't a recommendation, so it stays in Gloss.
 		toCurius: audience?.toCurius === true && !tags.includes(READ_LATER),
+		hold: hold || undefined,
 	};
 }

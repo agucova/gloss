@@ -1,6 +1,8 @@
 import type { Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
 
+import { deleteUnreadOf } from "./unread";
+
 /**
  * Cascade delete a highlight and all its comments + comment mentions.
  */
@@ -55,6 +57,7 @@ export async function softDeleteComment(
 	});
 }
 
+/** Forget who a comment mentions, and who still has to see it. */
 export async function deleteMentions(
 	ctx: MutationCtx,
 	commentId: Id<"comments">
@@ -64,4 +67,5 @@ export async function deleteMentions(
 		.withIndex("by_commentId", (q) => q.eq("commentId", commentId))
 		.collect();
 	for (const mention of mentions) await ctx.db.delete(mention._id);
+	await deleteUnreadOf(ctx, commentId);
 }

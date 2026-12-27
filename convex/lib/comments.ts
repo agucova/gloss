@@ -1,6 +1,9 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 
+import { loadBanned, withoutBanned } from "./banned";
+import { savedTime } from "./recency";
+
 type Ctx = QueryCtx | MutationCtx;
 
 export async function hydrateComment(ctx: Ctx, comment: Doc<"comments">) {
@@ -12,7 +15,7 @@ export async function hydrateComment(ctx: Ctx, comment: Doc<"comments">) {
 	const mentionedUsers = await Promise.all(
 		mentions.map(async (m) => {
 			const user = await ctx.db.get(m.mentionedUserId);
-			return user
+			return user && !user.banned
 				? { _id: user._id, name: user.name, username: user.username }
 				: null;
 		})
@@ -20,6 +23,9 @@ export async function hydrateComment(ctx: Ctx, comment: Doc<"comments">) {
 
 	return {
 		...comment,
+		savedAt: savedTime(comment),
+		importSource: undefined,
+		externalId: undefined,
 		author: author
 			? {
 					_id: author._id,
@@ -32,9 +38,13 @@ export async function hydrateComment(ctx: Ctx, comment: Doc<"comments">) {
 	};
 }
 
+/** Imported comments are newer rows than their dates say. */
+export const oldestFirst = (comments: Doc<"comments">[]) =>
+	comments.toSorted((a, b) => savedTime(a) - savedTime(b));
+
 /**
- * A highlight's comments, oldest first. Whoever may see a highlight may see
- * these; callers have checked that.
+ * A highlight's comments, in no useful order: see `oldestFirst`. Whoever may see a highlight may see
+ * these; callers have checked that, and leave out banned authors.
  */
 export function commentsOf(ctx: Ctx, highlightId: Id<"highlights">) {
 	return ctx.db
@@ -59,6 +69,7 @@ export async function loadCommentsFor(
 	ctx: Ctx,
 	highlightIds: Id<"highlights">[]
 ): Promise<Map<Id<"highlights">, HydratedComment[]>> {
+	const banned = await loadBanned(ctx);
 	const loaded = new Map<Id<"highlights">, HydratedComment[]>();
 	let room = MAX_TOTAL;
 	for (let i = 0; i < highlightIds.length && room > 0; i += BATCH) {
@@ -73,7 +84,11 @@ export async function loadCommentsFor(
 			room -= comments.length;
 			loaded.set(
 				id,
-				await Promise.all(comments.map((c) => hydrateComment(ctx, c)))
+				await Promise.all(
+					oldestFirst(withoutBanned(comments, banned)).map((c) =>
+						hydrateComment(ctx, c)
+					)
+				)
 			);
 		}
 	}

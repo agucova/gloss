@@ -8,10 +8,8 @@ import { Button } from "@/components/ui/button";
 function Message({ title, children }: { title: string; children: ReactNode }) {
 	return (
 		<main className="flex min-h-[70svh] flex-col items-center justify-center px-6 text-center">
-			<h1 className="text-lg font-medium text-foreground">{title}</h1>
-			<div className="mt-2 max-w-[44ch] text-sm leading-relaxed text-muted-foreground">
-				{children}
-			</div>
+			<h1 className="text-[2rem] leading-[1.14] text-balance">{title}</h1>
+			<div className="mt-3 max-w-[44ch] text-body text-soft">{children}</div>
 		</main>
 	);
 }
@@ -20,7 +18,7 @@ export function NotFound() {
 	return (
 		<Message title="There's nothing here">
 			The page may have moved, or the link may be wrong.{" "}
-			<Link className="text-foreground underline underline-offset-4" to="/">
+			<Link className="g-text-button" to="/">
 				Go home
 			</Link>
 		</Message>

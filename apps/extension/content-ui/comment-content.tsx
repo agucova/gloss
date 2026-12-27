@@ -1,4 +1,4 @@
-import { For, type JSX } from "solid-js";
+import { For, type JSX, Show } from "solid-js";
 
 import type { Comment } from "../utils/messages";
 
@@ -25,14 +25,22 @@ function renderToken(token: TextToken): JSX.Element {
 	}
 }
 
-export function CommentContent(props: { comment: Comment }) {
+export function CommentContent(props: {
+	comment: Comment;
+	/** Name of the person this answers. */
+	to?: string;
+}) {
 	const tokens = () =>
 		parseCommentText(
 			props.comment.content,
 			props.comment.mentions.map(({ name }) => name)
 		);
+	const isNamed = () => props.comment.content.startsWith(`@${props.to}`);
 	return (
 		<div class="gloss-note-content">
+			<Show when={props.to && !isNamed()}>
+				<span class="gloss-mention">{props.to}</span>{" "}
+			</Show>
 			<For each={tokens()}>{renderToken}</For>
 		</div>
 	);

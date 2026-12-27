@@ -83,12 +83,12 @@ test("a deleted note stays deleted", async ({ context, page, newUser }) => {
 
 	const panel = await openHighlight(page, PASSAGE);
 	await panel.getByRole("textbox").fill("Worth remembering");
-	await panel.getByRole("textbox").press("Enter");
+	await panel.getByRole("textbox").press("ControlOrMeta+Enter");
 	const note = panel.getByText("Worth remembering");
 	await expect(note).toBeVisible();
 
 	await note.hover();
-	await panel.getByRole("button", { name: "Delete note" }).click();
+	await panel.getByRole("button", { name: "Delete comment" }).click();
 	await expect(note).toHaveCount(0);
 	expect(
 		await ada.client.query(api.comments.getForHighlight, {

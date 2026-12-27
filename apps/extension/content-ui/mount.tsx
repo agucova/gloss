@@ -3,6 +3,7 @@
  */
 
 import { type HighlightManager, IGNORE_ATTRIBUTE } from "@gloss/anchoring";
+import { createEffect } from "solid-js";
 import { render } from "solid-js/web";
 
 import type { IndicatorCorner } from "./domain-settings";
@@ -12,10 +13,12 @@ import { initThemeFor } from "../utils/theme";
 import { CommentPanel } from "./comment-panel";
 import contentCss from "./content.css?inline";
 import { HighlightList } from "./highlight-list";
+import { allowTemplates } from "./html-templates";
 import { Indicator } from "./indicator";
-import { MarginNotes } from "./margin-notes";
+import { Markers } from "./markers";
+import { arrangePeople } from "./people";
 import { SelectionPopover } from "./selection-popover";
-import { notesVisible } from "./store";
+import { byKeyboard, comments, currentUserId } from "./store";
 import { ToastRegion } from "./toast";
 
 const HOST_STYLE = {
@@ -73,13 +76,22 @@ export function mountUi(options: {
 	ensureAttached();
 
 	const theme = initThemeFor(container);
-	const disposeUi = render(
-		() => (
+	const Ui = () => {
+		// People who only commented have colors too.
+		createEffect(() => {
+			comments();
+			currentUserId();
+			arrangePeople(manager);
+		});
+		// Decides whether focus is drawn: a mouse needs no help to see it.
+		createEffect(() =>
+			container.toggleAttribute("data-keyboard", byKeyboard())
+		);
+		return (
 			<>
-				<MarginNotes manager={manager} />
+				<Markers manager={manager} />
 				<Indicator
 					manager={manager}
-					onToggle={() => session.toggleNotes(!notesVisible())}
 					onMove={options.onMoveIndicator}
 					onDisableSite={options.onDisableSite}
 				/>
@@ -92,11 +104,16 @@ export function mountUi(options: {
 					onSignIn={options.onSignIn}
 				/>
 				<ToastRegion />
-				<HighlightList manager={manager} onOpen={options.onOpenHighlight} />
+				<HighlightList
+					manager={manager}
+					onOpen={options.onOpenHighlight}
+					onShowNotes={(visible) => session.toggleNotes(visible)}
+				/>
 			</>
-		),
-		container
-	);
+		);
+	};
+	allowTemplates();
+	const disposeUi = render(() => <Ui />, container);
 
 	return {
 		host,

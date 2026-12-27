@@ -17,19 +17,22 @@ import { describeSync } from "./curiusOutbox";
 import { getAuthenticatedUser, requireAuth } from "./lib/auth";
 import { currentKeyVersion, readSession } from "./lib/curiusSession";
 import {
-	clearOutbox,
 	deleteSessions,
 	dropJob,
 	findConnection,
 	findConnectionRow,
+	findLeftover,
 	findCuriusOwner,
 	forgetAccount,
 	getControlFor,
 	getTimings,
 	isBlocked,
 	isHeld,
+	removeBookmarkCopy,
 	removeHighlightCopy,
+	removePage,
 	sendsNewSaves,
+	withdrawSaves,
 } from "./lib/curiusSync";
 import { withNewSession } from "./lib/curiusTransport";
 import { publicUser } from "./lib/friends";
@@ -357,7 +360,7 @@ export const undoImport = mutation({
 		});
 		await ctx.scheduler.runAfter(0, internal.curiusImport.undoBatch, {
 			userId: row.userId,
-			table: "highlights",
+			table: "comments",
 			cursor: null,
 		});
 	},
@@ -375,7 +378,7 @@ export const setSendNewSaves = mutation({
 			throw new ConvexError("Saving to Curius isn't available right now.");
 		}
 		await ctx.db.patch(row._id, { sendNewSaves: on });
-		if (!on) await clearOutbox(ctx, row.userId);
+		if (!on) await withdrawSaves(ctx, row.userId);
 	},
 });
 
@@ -389,21 +392,45 @@ export const markFirstSendShown = mutation({
 });
 
 /**
- * Remove just the copy on Curius of something Gloss put there. We know of no
- * way to remove a bookmark from Curius, so those are always refused.
+ * Remove just the copy on Curius of something Gloss put there: a highlight, a
+ * bookmark, or the page that a deleted item left behind (`leftOnCurius`).
+ *
+ * A page has to be without highlights there. It stays if the user has added
+ * something to it on Curius, and `createdByGloss` then turns false. For a
+ * highlight, `leftOnCurius` says whether its page is now left over.
  */
 export const removeCopy = mutation({
 	args: {
 		highlightId: v.optional(v.id("highlights")),
 		bookmarkId: v.optional(v.id("bookmarks")),
+		urlHash: v.optional(v.string()),
 	},
-	handler: async (ctx, { highlightId }) => {
+	handler: async (ctx, { highlightId, bookmarkId, urlHash }) => {
 		const { userId } = await requireAuth(ctx);
-		const h = highlightId && (await ctx.db.get(highlightId));
-		if (!h || h.userId !== userId || !(await removeHighlightCopy(ctx, h))) {
+		if (highlightId) {
+			const h = await ctx.db.get(highlightId);
+			const isOwn = h?.userId === userId;
+			if (!isOwn || (await removeHighlightCopy(ctx, h)) === "refused") {
+				throw new ConvexError("Gloss can't remove this from Curius.");
+			}
+			await ctx.db.patch(h._id, { toCurius: false });
+			return { leftOnCurius: await findLeftover(ctx, userId, h.urlHash) };
+		}
+
+		const b = bookmarkId && (await ctx.db.get(bookmarkId));
+		let result: Awaited<ReturnType<typeof removeBookmarkCopy>> = "refused";
+		if (b && b.userId === userId) result = await removeBookmarkCopy(ctx, b);
+		else if (!bookmarkId && urlHash) {
+			result = await removePage(ctx, userId, urlHash);
+		}
+		if (result === "has_highlights") {
+			throw new ConvexError("Remove its highlights from Curius first.");
+		}
+		if (result === "refused") {
 			throw new ConvexError("Gloss can't remove this from Curius.");
 		}
-		await ctx.db.patch(h._id, { toCurius: false });
+		if (b) await ctx.db.patch(b._id, { toCurius: false });
+		return { leftOnCurius: null };
 	},
 });
 

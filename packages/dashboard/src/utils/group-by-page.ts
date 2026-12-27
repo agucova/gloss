@@ -1,11 +1,14 @@
-import type { Person, StreamItem } from "../types";
+import type { FirstComment, Person, StreamItem } from "../types";
 
 import { getDomain, pageKey, titleFromUrl } from "./page-url";
 
-export interface PageHighlight {
+export interface Passage {
 	id: string;
 	text: string;
-	user: Person | null;
+	/** Everyone who marked it. Whoever wrote `comment` is first. */
+	people: Person[];
+	comment?: FirstComment;
+	commentCount: number;
 }
 
 export interface PageGroup {
@@ -15,9 +18,48 @@ export interface PageGroup {
 	domain: string;
 	/** Most recent activity on the page. */
 	time: number;
-	highlights: PageHighlight[];
-	/** Friends who saved the page without highlighting it. */
+	/** Most friends first. */
+	passages: Passage[];
+	markers: Person[];
+	/** Friends who saved the page without marking it. */
 	savers: Person[];
+}
+
+/** Shorter passages have to be the same, or "the" would match everything. */
+const MIN_OVERLAP = 24;
+
+const normalize = (text: string) =>
+	text.replaceAll(/\s+/g, " ").trim().toLowerCase();
+
+/** Two people rarely select exactly the same words of the same sentence. */
+export function isSamePassage(a: string, b: string): boolean {
+	const [short = "", long = ""] = [normalize(a), normalize(b)].toSorted(
+		(x, y) => x.length - y.length
+	);
+	if (short === long) return true;
+	return (
+		short.length >= MIN_OVERLAP &&
+		short.length * 2 >= long.length &&
+		long.includes(short)
+	);
+}
+
+function addPerson(people: Person[], person: Person | null) {
+	if (person && !people.some(({ _id }) => _id === person._id)) {
+		people.push(person);
+	}
+}
+
+/** The comment is shown under the first name, so it has to be theirs. */
+function putAuthorFirst(passage: Passage): Passage {
+	const authorId = passage.comment?.author._id;
+	const isAuthor = (person: Person) => person._id === authorId;
+	return {
+		...passage,
+		people: passage.people.toSorted(
+			(a, b) => Number(isAuthor(b)) - Number(isAuthor(a))
+		),
+	};
 }
 
 /**
@@ -25,7 +67,7 @@ export interface PageGroup {
  *
  * What friends surface is pages, not events: three people marking up one essay
  * is a single, stronger recommendation, so it becomes one entry holding every
- * passage. Groups keep the position of their most recent item.
+ * passage.
  *
  * People are the same only if their ids are. A shared name proves nothing, so
  * matching someone across Gloss and Curius has to happen before this.
@@ -44,7 +86,8 @@ export function groupByPage(items: readonly StreamItem[]): PageGroup[] {
 				title: titleFromUrl(item.url),
 				domain: getDomain(item.url),
 				time: item.savedAt,
-				highlights: [],
+				passages: [],
+				markers: [],
 				savers: [],
 			};
 			groups.set(key, group);
@@ -55,25 +98,30 @@ export function groupByPage(items: readonly StreamItem[]): PageGroup[] {
 			titled.add(key);
 		}
 
-		if (item.kind === "highlight" && item.text) {
-			const { text, user } = item;
-			const isKnown = group.highlights.some(
-				(h) => h.text === text && h.user?._id === user?._id
-			);
-			if (!isKnown) group.highlights.push({ id: item._id, text, user });
-		} else if (item.user) {
-			const { user } = item;
-			if (!group.savers.some((s) => s._id === user._id)) {
-				group.savers.push(user);
-			}
+		const { text } = item;
+		if (item.kind !== "highlight" || !text) {
+			addPerson(group.savers, item.user);
+			continue;
 		}
+		addPerson(group.markers, item.user);
+		let passage = group.passages.find((p) => isSamePassage(p.text, text));
+		if (!passage) {
+			passage = { id: item._id, text, people: [], commentCount: 0 };
+			group.passages.push(passage);
+		}
+		addPerson(passage.people, item.user);
+		passage.comment ??= item.comment;
+		passage.commentCount += item.commentCount ?? 0;
 	}
 
 	return [...groups.values()]
 		.map((group) => ({
 			...group,
+			passages: group.passages
+				.map(putAuthorFirst)
+				.toSorted((a, b) => b.people.length - a.people.length),
 			savers: group.savers.filter(
-				(s) => !group.highlights.some((h) => h.user?._id === s._id)
+				(s) => !group.markers.some((m) => m._id === s._id)
 			),
 		}))
 		.toSorted((a, b) => b.time - a.time);

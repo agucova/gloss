@@ -4,61 +4,26 @@
  * counts as "not sent".
  */
 
+import {
+	type Audience,
+	audiencesFor,
+	type Visibility,
+} from "@gloss/dashboard/utils/audience";
+
 import type { Highlight, UserSettings } from "../utils/messages";
 
-export type Visibility = "public" | "friends" | "private";
+export type { Audience, Visibility };
 
 /** What the server says about a highlight and Curius. */
 export type CuriusCopy = Partial<Pick<Highlight, "toCurius" | "curius">>;
-
-export interface Audience {
-	id: string;
-	label: string;
-	visibility: Visibility;
-	toCurius: boolean;
-}
 
 export function sendsToCurius(settings: UserSettings | null): boolean {
 	return settings?.savingToCurius === true && settings.sendNewSaves === true;
 }
 
-const IN_GLOSS: Audience[] = [
-	{ id: "private", label: "Only me", visibility: "private", toCurius: false },
-	{
-		id: "friends",
-		label: "Gloss friends",
-		visibility: "friends",
-		toCurius: false,
-	},
-	{ id: "public", label: "Anyone", visibility: "public", toCurius: false },
-];
-
-/** A label names Curius whenever the choice sends something there. */
-const WITH_CURIUS: Audience[] = [
-	{
-		id: "friends-curius",
-		label: "Friends and Curius",
-		visibility: "friends",
-		toCurius: true,
-	},
-	{
-		id: "public-curius",
-		label: "Anyone, and on Curius",
-		visibility: "public",
-		toCurius: true,
-	},
-];
-
-const BREADTH: Visibility[] = ["private", "friends", "public"];
-
 /** The choices on offer, from fewest readers to most. */
 export function audiences(settings: UserSettings | null): Audience[] {
-	if (!sendsToCurius(settings)) return IN_GLOSS;
-	return BREADTH.flatMap((visibility) =>
-		[...IN_GLOSS, ...WITH_CURIUS].filter(
-			(audience) => audience.visibility === visibility
-		)
-	);
+	return audiencesFor(sendsToCurius(settings));
 }
 
 /** ID of the audience a highlight has now. */
@@ -76,33 +41,90 @@ export function audienceOf(
 	return current?.id ?? visibility;
 }
 
-/** Whether new highlights go to Curius, given the person's usual audience. */
-export function sendsByDefault(settings: UserSettings | null): boolean {
-	return (
-		sendsToCurius(settings) && settings?.highlightsVisibility !== "private"
+/** Who will see a new highlight, unless the person picks someone else. */
+export function defaultAudience(
+	settings: UserSettings | null,
+	isPrivateWindow: boolean
+): Audience {
+	const visibility = isPrivateWindow
+		? "private"
+		: (settings?.highlightsVisibility ?? "friends");
+	const offered = audiences(settings).filter(
+		(audience) => audience.visibility === visibility
 	);
+	// Where Curius is among the choices, new saves go there too.
+	const chosen = offered.find(({ toCurius }) => toCurius) ?? offered[0];
+	if (!chosen) throw new Error(`No audience is ${visibility}`);
+	return chosen;
 }
 
-/** Whether deleting in Gloss can also delete the copy on Curius. */
+/**
+ * Whether Gloss can take this copy off Curius. That needs a connection, not
+ * that new saves are sent: someone may stop sending because they regret it.
+ */
 export function canRemoveCopy(
-	copy: CuriusCopy,
+	{ curius }: CuriusCopy,
 	settings: UserSettings | null
 ): boolean {
 	return (
-		sendsToCurius(settings) &&
-		copy.curius?.state === "sent" &&
-		copy.curius.createdByGloss
+		settings?.savingToCurius === true &&
+		// Null means not connected. Missing means nobody knows right now.
+		settings.curiusSync !== null &&
+		settings.curiusSync !== undefined &&
+		curius?.state === "sent" &&
+		curius.createdByGloss
 	);
 }
 
-export type CopyStatus = "waiting" | "sent" | "left-behind" | null;
+export type CopyStatus =
+	| "waiting"
+	| "sent"
+	| "left-behind"
+	| "removing"
+	| "removing-later"
+	| "removing-after-login"
+	| null;
 
 /** What to say about Curius in a highlight's details. */
 export function copyStatus(
 	visibility: Visibility,
-	{ toCurius, curius }: CuriusCopy
+	{ toCurius, curius }: CuriusCopy,
+	settings: UserSettings | null
 ): CopyStatus {
 	if (curius?.state === "waiting") return "waiting";
 	if (curius?.state !== "sent") return null;
+	if (curius.removing) {
+		const sync = settings?.curiusSync;
+		if (sync === "ok") return "removing";
+		return sync === "login" ? "removing-after-login" : "removing-later";
+	}
 	return toCurius && visibility !== "private" ? "sent" : "left-behind";
+}
+
+/** Whether a copy may well be removable, but nobody can tell right now. */
+export function isCopyUnclear(
+	{ curius }: CuriusCopy,
+	settings: UserSettings | null
+): boolean {
+	return (
+		curius?.state === "sent" &&
+		curius.createdByGloss &&
+		settings?.curiusSync === undefined
+	);
+}
+
+/** What to say after deleting a highlight from Gloss, if Curius had it too. */
+export function afterDeleting(
+	copy: CuriusCopy,
+	settings: UserSettings | null
+): string | null {
+	if (copy.curius?.state !== "sent") return null;
+	if (canRemoveCopy(copy, settings)) {
+		return settings?.curiusSync === "ok"
+			? "Deleted from Gloss. Removing it from Curius."
+			: "Deleted from Gloss. We'll remove it from Curius as soon as we can.";
+	}
+	return isCopyUnclear(copy, settings)
+		? "Deleted from Gloss. It may still be on Curius."
+		: "Deleted from Gloss. It's still on Curius.";
 }

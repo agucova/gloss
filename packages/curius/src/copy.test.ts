@@ -14,6 +14,21 @@ describe("pauseNotice", () => {
 		}
 	});
 
+	test("says first what is still public", () => {
+		expect(pauseNotice({ cause: "login", waiting: 4, removing: 3 })).toEqual({
+			text: "3 things you removed are still public on Curius. Log in and we'll remove them.",
+			link: { label: "Log in to Curius", href: "/connect/curius" },
+		});
+		expect(
+			pauseNotice({ cause: "unreachable", waiting: 1, removing: 1 }).text
+		).toBe(
+			"1 thing you removed is still public on Curius. We'll remove it as soon as we can."
+		);
+		expect(
+			pauseNotice({ cause: "changed", waiting: 1, removing: 1 }).link.href
+		).toStartWith("https://");
+	});
+
 	test("counts waiting saves", () => {
 		expect(pauseNotice({ cause: "login", waiting: 1 }).text).toBe(
 			"Syncing to Curius is paused. 1 save is waiting, safe in Gloss."

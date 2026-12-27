@@ -3,13 +3,14 @@ import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 
 import { internalQuery, query, type QueryCtx } from "./_generated/server";
-import { pageTitle } from "./lib/audience";
+import { pageTitle, visibleLevels } from "./lib/audience";
 import { getAuthenticatedUser } from "./lib/auth";
+import { loadBanned } from "./lib/banned";
 import { presentItem } from "./lib/curiusCopy";
 import { getFriendIds, publicUser } from "./lib/friends";
 import { clampLimit, LIMITS } from "./lib/limits";
 import { savedTime } from "./lib/recency";
-import { findTag, withTags } from "./lib/tags";
+import { findTag, getBookmarkTags, withTags } from "./lib/tags";
 import { extractDomain } from "./lib/url";
 
 interface SearchArgs {
@@ -23,6 +24,8 @@ interface SearchArgs {
 	after?: string;
 	before?: string;
 	sortBy?: string;
+	/** Only what the user saved or wrote. */
+	mine?: boolean;
 }
 
 export const capabilities = query({
@@ -56,7 +59,7 @@ interface SearchResult {
 	user: User;
 	createdAt: number;
 	highlight?: Awaited<ReturnType<typeof presentItem<Doc<"highlights">>>>;
-	bookmark?: Doc<"bookmarks"> & { tags: Doc<"tags">[] };
+	bookmark?: Awaited<ReturnType<typeof withTags>>;
 	comment?: Doc<"comments">;
 }
 
@@ -82,17 +85,223 @@ function matchesDomain(url: string, domain: string): boolean {
 	return host === wanted || host.endsWith(`.${wanted}`);
 }
 
+/** The words of a text, split the way Convex's search index does. */
+const wordsOf = (text: string) =>
+	text
+		.toLowerCase()
+		.split(/[^\p{L}\p{N}\p{M}]+/u)
+		.filter(Boolean);
+
+/** How many of the words a text has. The last one may be unfinished. */
+function countMatches(wanted: string[], texts: (string | undefined)[]): number {
+	const found = new Set(texts.flatMap((text) => wordsOf(text ?? "")));
+	const last = wanted.at(-1) ?? "";
+	return wanted.filter(
+		(word, i) =>
+			found.has(word) ||
+			(i === wanted.length - 1 && [...found].some((w) => w.startsWith(last)))
+	).length;
+}
+
+/** Bookmarks whose pages' highlights are looked at too. */
+const MAX_PAGES_OPENED = 60;
+/** Tags matching a word, and pages looked at for each. */
+const MAX_TAGS = 20;
+const MAX_PER_TAG = 100;
+
+type Viewer = "owner" | "friend" | "stranger";
+
 /**
- * Search what the user can see. Each audience is searched on its own, so
- * other people's private items can't crowd visible ones out of the results.
+ * What may match: everything the index finds for any of the words, the pages
+ * tagged with one, and the highlights on those pages. Each audience is
+ * searched on its own, so other people's private items can't crowd visible
+ * ones out of the results. Nothing the user can't see is among them.
+ */
+async function findCandidates(
+	ctx: QueryCtx,
+	args: {
+		q: string;
+		words: string[];
+		userId: Id<"users">;
+		friends: Doc<"users">[];
+		mine: boolean;
+		take: number;
+	}
+) {
+	const { q, words, userId, mine, take } = args;
+	const friends = mine ? [] : args.friends;
+	const friendIds = new Set(args.friends.map((f) => f._id));
+	const banned = await loadBanned(ctx);
+	const few = Math.min(take, 20);
+	const viewerOf = (ownerId: Id<"users">): Viewer => {
+		if (ownerId === userId) return "owner";
+		return friendIds.has(ownerId) ? "friend" : "stranger";
+	};
+	const canSee = (h: Doc<"highlights">) =>
+		h.userId === userId ||
+		(!mine &&
+			!banned.has(h.userId) &&
+			(h.visibility === "public" ||
+				(h.visibility === "friends" && friendIds.has(h.userId))));
+
+	const ownTags = await ctx.db
+		.query("tags")
+		.withIndex("by_userId", (s) => s.eq("userId", userId))
+		.collect();
+	const matching = ownTags
+		.filter((tag) => !tag.isSystem && countMatches(words, [tag.name]) > 0)
+		.slice(0, MAX_TAGS);
+
+	const [highlights, bookmarks, tagged, comments] = await Promise.all([
+		Promise.all([
+			ctx.db
+				.query("highlights")
+				.withSearchIndex("search_content", (s) =>
+					s.search("searchContent", q).eq("userId", userId)
+				)
+				.take(take),
+			...friends.map(({ _id }) =>
+				ctx.db
+					.query("highlights")
+					.withSearchIndex("search_content", (s) =>
+						s
+							.search("searchContent", q)
+							.eq("userId", _id)
+							.eq("visibility", "friends")
+					)
+					.take(few)
+			),
+			mine
+				? []
+				: ctx.db
+						.query("highlights")
+						.withSearchIndex("search_content", (s) =>
+							s.search("searchContent", q).eq("visibility", "public")
+						)
+						.filter((f) =>
+							f.and(...[...banned].map((id) => f.neq(f.field("userId"), id)))
+						)
+						.take(take),
+		]),
+		Promise.all([
+			ctx.db
+				.query("bookmarks")
+				.withSearchIndex("search_content", (s) =>
+					s.search("searchContent", q).eq("userId", userId)
+				)
+				.take(take),
+			...friends.flatMap((friend) =>
+				visibleLevels(friend, "friend").map((level) =>
+					ctx.db
+						.query("bookmarks")
+						.withSearchIndex("search_content", (s) =>
+							s
+								.search("searchContent", q)
+								.eq("userId", friend._id)
+								.eq("visibility", level)
+						)
+						.take(few)
+				)
+			),
+		]),
+		Promise.all(
+			matching.map(async (tag) => {
+				const links = await ctx.db
+					.query("bookmarkTags")
+					.withIndex("by_tagId", (s) => s.eq("tagId", tag._id))
+					.order("desc")
+					.take(Math.min(take, MAX_PER_TAG));
+				const pages = await Promise.all(
+					links.map((link) => ctx.db.get(link.bookmarkId))
+				);
+				return pages.filter((page) => page !== null);
+			})
+		),
+		Promise.all([
+			...[userId, ...friends.map((f) => f._id)].map((id) =>
+				ctx.db
+					.query("comments")
+					.withSearchIndex("search_content", (s) =>
+						s.search("searchContent", q).eq("authorId", id)
+					)
+					.take(few)
+			),
+			// Strangers' comments count too, on highlights the user can see.
+			mine
+				? []
+				: ctx.db
+						.query("comments")
+						.withSearchIndex("search_content", (s) =>
+							s.search("searchContent", q)
+						)
+						.filter((f) =>
+							f.and(...[...banned].map((id) => f.neq(f.field("authorId"), id)))
+						)
+						.take(take),
+		]),
+	]);
+
+	const allBookmarks = unique([...interleave(bookmarks), ...tagged.flat()]);
+	const onPages = await Promise.all(
+		allBookmarks.slice(0, MAX_PAGES_OPENED).map((b) =>
+			ctx.db
+				.query("highlights")
+				.withIndex("by_userId_urlHash", (s) =>
+					s.eq("userId", b.userId).eq("urlHash", b.urlHash)
+				)
+				.take(20)
+		)
+	);
+	const discussed = await Promise.all(
+		unique(interleave(comments))
+			.filter((c) => !c.deletedAt)
+			.map(async (comment) => {
+				const highlight = await ctx.db.get(comment.highlightId);
+				return highlight && { comment, highlight };
+			})
+	);
+	const visibleComments = discussed
+		.filter((d) => d !== null)
+		.filter(({ comment, highlight }) =>
+			// One's own comments stay one's own on other people's highlights.
+			mine
+				? comment.authorId === userId &&
+					!banned.has(highlight.userId) &&
+					(highlight.userId === userId ||
+						highlight.visibility === "public" ||
+						(highlight.visibility === "friends" &&
+							friendIds.has(highlight.userId)))
+				: canSee(highlight)
+		);
+	return {
+		viewerOf,
+		bookmarks: allBookmarks,
+		comments: visibleComments,
+		highlights: unique([
+			...interleave(highlights),
+			...onPages.flat(),
+			...visibleComments.map((c) => c.highlight),
+		]).filter(canSee),
+	};
+}
+
+function unique<T extends { _id: string }>(items: T[]): T[] {
+	return [...new Map(items.map((item) => [item._id, item])).values()];
+}
+
+/**
+ * Search what the user can see. An item matches when it has every word, in any
+ * order, across its text, page title, comments and the user's tags. If none does,
+ * `complete` is false and the results are those with the most words.
  */
 async function searchImpl(
 	ctx: QueryCtx,
 	args: SearchArgs,
 	userId: Id<"users">
-): Promise<{ results: SearchResult[]; total: number }> {
+): Promise<{ results: SearchResult[]; total: number; complete: boolean }> {
 	const q = args.q.trim().slice(0, LIMITS.searchQuery);
-	if (!q) return { results: [], total: 0 };
+	const words = wordsOf(q);
+	if (words.length === 0) return { results: [], total: 0, complete: true };
 
 	const limit = clampLimit(args.limit, 20, MAX_LIMIT);
 	const offset = Math.min(
@@ -101,11 +310,17 @@ async function searchImpl(
 	);
 	const after = parseDate(args.after, Number.NEGATIVE_INFINITY);
 	const before = parseDate(args.before, Number.POSITIVE_INFINITY);
-	// Filters no index covers are applied afterwards, so read further ahead.
+	// The index finds items with any of the words, and some filters are applied
+	// afterwards, so read further ahead then.
 	const narrowed = Boolean(
-		args.domain || args.url || args.after || args.before || args.tagId
+		words.length > 1 ||
+		args.domain ||
+		args.url ||
+		args.after ||
+		args.before ||
+		args.tagId
 	);
-	const take = Math.min((offset + limit) * (narrowed ? 4 : 1), 250);
+	const take = Math.min((offset + limit) * (narrowed ? 4 : 1), 200);
 
 	const keeps = (url: string, time: number) =>
 		(!args.domain || matchesDomain(url, args.domain)) &&
@@ -113,152 +328,189 @@ async function searchImpl(
 		time >= after &&
 		time <= before;
 
-	const allFriendIds = await getFriendIds(ctx, userId);
-	const friendIdSet = new Set<string>(allFriendIds);
-	const friendIds = allFriendIds.slice(0, MAX_FRIEND_SEARCHES);
+	const friendIds = (await getFriendIds(ctx, userId)).slice(
+		0,
+		MAX_FRIEND_SEARCHES
+	);
+	const friends = (
+		await Promise.all(friendIds.map((id) => ctx.db.get(id)))
+	).filter((f) => f !== null);
+	const found = await findCandidates(ctx, {
+		q,
+		words,
+		userId,
+		friends,
+		mine: args.mine ?? false,
+		take,
+	});
 	// Only bookmarks carry tags, so a tag filter leaves nothing else to show.
 	const types = args.tagId
 		? ["bookmark"]
 		: (args.types ?? ["highlight", "bookmark", "comment"]);
 
-	const users = new Map<string, User>();
-	const loadUser = async (id: Id<"users">): Promise<User> => {
-		const known = users.get(id);
-		if (known !== undefined) return known;
-		const doc = await ctx.db.get(id);
-		const user = doc && publicUser(doc);
+	const users = new Map<string, Promise<User>>();
+	const loadUser = (id: Id<"users">): Promise<User> => {
+		const user =
+			users.get(id) ?? ctx.db.get(id).then((doc) => doc && publicUser(doc));
 		users.set(id, user);
 		return user;
 	};
-
-	const viewerOf = (ownerId: Id<"users">) => {
-		if (ownerId === userId) return "owner";
-		return friendIdSet.has(ownerId) ? "friend" : "stranger";
+	// The user's own tags for a page describe whatever is on it.
+	const pageTags = new Map<string, Promise<string[]>>();
+	const tagsFor = (urlHash: string): Promise<string[]> => {
+		const names = pageTags.get(urlHash) ?? loadOwnTags(ctx, userId, urlHash);
+		pageTags.set(urlHash, names);
+		return names;
 	};
 
-	const results: SearchResult[] = [];
+	const rows: { matched: number; load: () => Promise<SearchResult> }[][] = [];
 
 	if (types.includes("highlight")) {
-		const lists = await Promise.all([
-			ctx.db
-				.query("highlights")
-				.withSearchIndex("search_content", (s) =>
-					s.search("searchContent", q).eq("userId", userId)
-				)
-				.take(take),
-			...friendIds.map((id) =>
-				ctx.db
-					.query("highlights")
-					.withSearchIndex("search_content", (s) =>
-						s
-							.search("searchContent", q)
-							.eq("userId", id)
-							.eq("visibility", "friends")
-					)
-					.take(Math.min(take, 20))
-			),
-			ctx.db
-				.query("highlights")
-				.withSearchIndex("search_content", (s) =>
-					s.search("searchContent", q).eq("visibility", "public")
-				)
-				.take(take),
-		]);
-		const seen = new Set<string>();
-		for (const h of interleave(lists)) {
-			if (seen.has(h._id) || !keeps(h.url, savedTime(h))) continue;
-			seen.add(h._id);
-			results.push({
-				entityType: "highlight",
-				entityId: h._id,
-				content: h.text,
-				url: h.url,
-				userId: h.userId,
-				user: await loadUser(h.userId),
-				createdAt: savedTime(h),
-				title: await pageTitle(ctx, h, viewerOf(h.userId)),
-				highlight: await presentItem(ctx, h, h.userId === userId),
-			});
+		const said = new Map<string, string[]>();
+		// A comment's own row shows its passage, so only without those do
+		// comments count towards the highlight.
+		for (const { comment, highlight } of types.includes("comment")
+			? []
+			: found.comments) {
+			const others = said.get(highlight._id) ?? [];
+			said.set(highlight._id, [...others, comment.content]);
 		}
+		const kept = found.highlights.filter((h) => keeps(h.url, savedTime(h)));
+		rows.push(
+			await Promise.all(
+				kept.map(async (h) => {
+					const title = await pageTitle(ctx, h, found.viewerOf(h.userId));
+					return {
+						matched: countMatches(words, [
+							h.text,
+							title,
+							extractDomain(h.url),
+							...(said.get(h._id) ?? []),
+							...(await tagsFor(h.urlHash)),
+						]),
+						load: async () => ({
+							entityType: "highlight" as const,
+							entityId: h._id,
+							content: h.text,
+							url: h.url,
+							userId: h.userId,
+							user: await loadUser(h.userId),
+							createdAt: savedTime(h),
+							title,
+							highlight: await presentItem(ctx, h, h.userId === userId),
+						}),
+					};
+				})
+			)
+		);
 	}
 
 	if (types.includes("bookmark")) {
-		const hits = await ctx.db
-			.query("bookmarks")
-			.withSearchIndex("search_content", (s) =>
-				s.search("searchContent", q).eq("userId", userId)
+		const kept = found.bookmarks.filter((b) => keeps(b.url, savedTime(b)));
+		const tagged = await Promise.all(
+			kept.map(async (b) => ({
+				b,
+				bookmark: await withTags(ctx, b, { isOwner: b.userId === userId }),
+			}))
+		);
+		rows.push(
+			await Promise.all(
+				tagged
+					.filter(
+						({ bookmark }) =>
+							!args.tagId || bookmark.tags.some((t) => t._id === args.tagId)
+					)
+					.map(async ({ b, bookmark }) => ({
+						matched: countMatches(words, [
+							b.title,
+							b.description,
+							b.siteName,
+							extractDomain(b.url),
+							...bookmark.tags.filter((t) => !t.isSystem).map((t) => t.name),
+							...(b.userId === userId ? [] : await tagsFor(b.urlHash)),
+						]),
+						load: async () => ({
+							entityType: "bookmark" as const,
+							entityId: b._id,
+							content: b.title ?? b.url,
+							url: b.url,
+							userId: b.userId,
+							user: await loadUser(b.userId),
+							createdAt: savedTime(b),
+							bookmark,
+						}),
+					}))
 			)
-			.take(take);
-		for (const b of hits) {
-			if (!keeps(b.url, savedTime(b))) continue;
-			const bookmark = await withTags(ctx, b);
-			if (args.tagId && !bookmark.tags.some((t) => t._id === args.tagId)) {
-				continue;
-			}
-			results.push({
-				entityType: "bookmark",
-				entityId: b._id,
-				content: b.title ?? b.url,
-				url: b.url,
-				userId: b.userId,
-				user: await loadUser(b.userId),
-				createdAt: savedTime(b),
-				bookmark,
-			});
-		}
+		);
 	}
 
 	if (types.includes("comment")) {
-		const lists = await Promise.all([
-			...[userId, ...friendIds].map((id) =>
-				ctx.db
-					.query("comments")
-					.withSearchIndex("search_content", (s) =>
-						s.search("searchContent", q).eq("authorId", id)
-					)
-					.take(Math.min(take, 20))
-			),
-			// Strangers' comments count too, on highlights the user can see.
-			ctx.db
-				.query("comments")
-				.withSearchIndex("search_content", (s) => s.search("searchContent", q))
-				.take(take),
-		]);
-		const seen = new Set<string>();
-		for (const c of interleave(lists)) {
-			if (seen.has(c._id) || c.deletedAt) continue;
-			seen.add(c._id);
-			const highlight = await ctx.db.get(c.highlightId);
-			if (!highlight || !keeps(highlight.url, c._creationTime)) continue;
-			const { userId: owner, visibility } = highlight;
-			if (!isVisible(owner, visibility, userId, friendIdSet)) continue;
-			results.push({
-				entityType: "comment",
-				entityId: c._id,
-				content: c.content,
-				highlightText: highlight.text,
-				url: highlight.url,
-				userId: c.authorId,
-				user: await loadUser(c.authorId),
-				createdAt: c._creationTime,
-				comment: c,
-			});
-		}
+		const kept = found.comments.filter(({ comment, highlight }) =>
+			keeps(highlight.url, savedTime(comment))
+		);
+		rows.push(
+			await Promise.all(
+				kept.map(async ({ comment: c, highlight: h }) => ({
+					matched: countMatches(words, [
+						c.content,
+						h.text,
+						await pageTitle(ctx, h, found.viewerOf(h.userId)),
+						extractDomain(h.url),
+						...(await tagsFor(h.urlHash)),
+					]),
+					load: async () => ({
+						entityType: "comment" as const,
+						entityId: c._id,
+						content: c.content,
+						highlightText: h.text,
+						url: h.url,
+						userId: c.authorId,
+						user: await loadUser(c.authorId),
+						createdAt: savedTime(c),
+						comment: { ...c, importSource: undefined, externalId: undefined },
+					}),
+				}))
+			)
+		);
 	}
 
+	const best = Math.max(0, ...rows.flat().map((row) => row.matched));
 	// Without scores, mix the types by rank rather than list one type first.
-	const ordered =
-		args.sortBy === "created"
-			? results.toSorted((a, b) => b.createdAt - a.createdAt)
-			: interleave(
-					["highlight", "bookmark", "comment"].map((type) =>
-						results.filter((r) => r.entityType === type)
-					)
-				);
+	const matches = interleave(
+		rows.map((list) => list.filter((row) => best > 0 && row.matched === best))
+	);
+	const isByDate = args.sortBy === "created";
+	const loaded = await Promise.all(
+		(isByDate ? matches : matches.slice(offset, offset + limit)).map((row) =>
+			row.load()
+		)
+	);
 	return {
-		results: ordered.slice(offset, offset + limit),
-		total: ordered.length,
+		results: isByDate
+			? loaded
+					.toSorted((a, b) => b.createdAt - a.createdAt)
+					.slice(offset, offset + limit)
+			: loaded,
+		total: matches.length,
+		complete: best === words.length,
 	};
+}
+
+/** The user's own tags for a page, without the built-in ones. */
+async function loadOwnTags(
+	ctx: QueryCtx,
+	userId: Id<"users">,
+	urlHash: string
+): Promise<string[]> {
+	const bookmark = await ctx.db
+		.query("bookmarks")
+		.withIndex("by_userId_urlHash", (q) =>
+			q.eq("userId", userId).eq("urlHash", urlHash)
+		)
+		.first();
+	if (!bookmark) return [];
+	const tags = await getBookmarkTags(ctx, bookmark._id);
+	return tags.filter((tag) => !tag.isSystem).map((tag) => tag.name);
 }
 
 export const search = query({
@@ -273,10 +525,11 @@ export const search = query({
 		after: v.optional(v.string()),
 		before: v.optional(v.string()),
 		sortBy: v.optional(v.string()),
+		mine: v.optional(v.boolean()),
 	},
 	handler: async (ctx, args) => {
 		const auth = await getAuthenticatedUser(ctx);
-		if (!auth) return { results: [], total: 0 };
+		if (!auth) return { results: [], total: 0, complete: true };
 		return searchImpl(ctx, args, auth.userId);
 	},
 });
@@ -306,19 +559,8 @@ export const searchByUserInternal = internalQuery({
 		const tag = rawTagId
 			? id && (await ctx.db.get(id))
 			: await findTag(ctx, userId, tagName ?? "");
-		if (!tag || tag.userId !== userId) return { results: [], total: 0 };
+		if (!tag || tag.userId !== userId)
+			return { results: [], total: 0, complete: true };
 		return searchImpl(ctx, { ...rest, tagId: tag._id }, userId);
 	},
 });
-
-function isVisible(
-	ownerId: string,
-	visibility: string,
-	viewerId: string,
-	friendIdSet: Set<string>
-): boolean {
-	if (ownerId === viewerId) return true;
-	if (visibility === "public") return true;
-	if (visibility === "friends" && friendIdSet.has(ownerId)) return true;
-	return false;
-}

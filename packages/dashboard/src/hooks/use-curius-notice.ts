@@ -1,8 +1,8 @@
-import { useMutation, useQuery } from "convex/react";
+import { useMutation } from "convex/react";
 import { useState } from "react";
 
 import { api } from "../../../../convex/_generated/api";
-import { curiusNotice, type Notice } from "../utils/notice";
+import { type CuriusStatus, curiusNotice, type Notice } from "../utils/notice";
 
 const DISMISSED_KEY = "gloss:dismissed-curius-notice";
 
@@ -15,13 +15,12 @@ function readDismissed(): string | null {
 }
 
 /** What to say about Curius right now, and how to stop saying it. */
-export function useCuriusNotice(live: boolean): {
+export function useCuriusNotice(status: CuriusStatus): {
 	notice: Notice | undefined;
 	dismiss: () => void;
 	/** Answer whether new saves should also go to Curius. */
 	answer: (on: boolean) => Promise<void>;
 } {
-	const status = useQuery(api.curius.getConnectionStatus, live ? {} : "skip");
 	const setSendNewSaves = useMutation(api.curius.setSendNewSaves);
 	const [dismissed, setDismissed] = useState(readDismissed);
 	const notice = curiusNotice(status, dismissed);

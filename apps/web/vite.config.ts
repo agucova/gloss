@@ -42,8 +42,7 @@ const SITEMAP_PATHS = ["/", "/install", "/privacy", "/terms"];
 
 /**
  * Styling for the static twins. It leans on the custom properties the app's
- * own stylesheet already publishes on `:root` (warm paper surface, warm ink,
- * Satoshi/Gambarino) so the page matches the in-app view, and carries literal
+ * own stylesheet already publishes on `:root` so the page matches the in-app view, and carries literal
  * fallbacks so it stays readable if that stylesheet ever fails to load.
  */
 const LEGAL_PAGE_CSS = `
@@ -52,17 +51,17 @@ const LEGAL_PAGE_CSS = `
 		max-width: 720px;
 		margin: 0 auto;
 		padding: 3rem 1.5rem 4rem;
-		font-family: var(--font-sans, "Satoshi", ui-sans-serif, system-ui, sans-serif);
-		color: var(--landing-ink, #2b2724);
+		font-family: var(--ui, system-ui, sans-serif);
+		color: var(--ink, #29251f);
 		line-height: 1.75;
 	}
 	body {
-		background: var(--landing-surface, #fbfaf6);
+		background: var(--bg, #faf8f2);
 	}
 	.legal-static a {
 		color: inherit;
 		text-decoration: underline;
-		text-decoration-color: var(--landing-rule, #e4ded2);
+		text-decoration-color: var(--rule, #e3ddcf);
 		text-underline-offset: 3px;
 	}
 	.legal-static a:hover {
@@ -77,15 +76,13 @@ const LEGAL_PAGE_CSS = `
 	}
 	.legal-static__eyebrow {
 		margin: 5rem 0 1.25rem;
-		font-size: 0.6875rem;
+		font-size: 0.8125rem;
 		font-weight: 500;
-		letter-spacing: 0.14em;
-		text-transform: uppercase;
-		color: var(--landing-ink-muted, #6b645c);
+		color: var(--soft, #696157);
 	}
 	.legal-static h1 {
 		margin: 0 0 1.25rem;
-		font-family: var(--font-display, "Gambarino", Georgia, serif);
+		font-family: var(--read, Georgia, serif);
 		font-size: clamp(2.25rem, 5vw, 3.5rem);
 		font-weight: 400;
 		line-height: 1.08;
@@ -95,41 +92,39 @@ const LEGAL_PAGE_CSS = `
 		max-width: 58ch;
 		margin: 0 0 2.5rem;
 		font-size: 1rem;
-		color: var(--landing-ink-muted, #6b645c);
+		color: var(--soft, #696157);
 	}
 	.legal-static__prose {
 		font-size: 0.96875rem;
-		color: var(--landing-ink-muted, #6b645c);
+		color: var(--soft, #696157);
 	}
 	.legal-static__prose h2 {
 		margin: 3.5rem 0 1.25rem;
-		font-family: var(--font-display, "Gambarino", Georgia, serif);
+		font-family: var(--read, Georgia, serif);
 		font-size: clamp(1.5rem, 3vw, 2rem);
 		font-weight: 400;
 		line-height: 1.2;
 		letter-spacing: -0.015em;
-		color: var(--landing-ink, #2b2724);
+		color: var(--ink, #29251f);
 	}
 	.legal-static__prose h3 {
 		margin: 2.5rem 0 0.75rem;
 		font-size: 1.0625rem;
 		font-weight: 500;
-		color: var(--landing-ink, #2b2724);
+		color: var(--ink, #29251f);
 	}
 	.legal-static__prose h4 {
 		margin: 2rem 0 0.5rem;
 		font-size: 0.9375rem;
 		font-weight: 500;
-		letter-spacing: 0.08em;
-		text-transform: uppercase;
-		color: var(--landing-ink-muted, #6b645c);
+		color: var(--soft, #696157);
 	}
 	.legal-static__prose p {
 		margin: 1rem 0;
 	}
 	.legal-static__prose strong {
 		font-weight: 500;
-		color: var(--landing-ink, #2b2724);
+		color: var(--ink, #29251f);
 	}
 	.legal-static__prose ul {
 		margin: 1.25rem 0;
@@ -154,26 +149,26 @@ const LEGAL_PAGE_CSS = `
 		left: 0;
 		width: 0.75rem;
 		height: 1px;
-		background: var(--landing-rule, #e4ded2);
+		background: var(--rule, #e3ddcf);
 	}
 	.legal-static__prose hr {
 		margin: 3.5rem 0;
 		border: 0;
-		border-top: 1px solid var(--landing-rule, #e4ded2);
+		border-top: 1px solid var(--rule, #e3ddcf);
 	}
 	.legal-static__prose code {
 		padding: 0.1em 0.35em;
 		border-radius: 3px;
-		background: var(--landing-surface-2, #f2eee4);
-		font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+		background: var(--wash, #f0ece1);
+		font-family: var(--font-mono, ui-monospace, monospace);
 		font-size: 0.88em;
-		color: var(--landing-ink, #2b2724);
+		color: var(--ink, #29251f);
 	}
 	.legal-static__prose blockquote {
 		margin: 2rem 0;
 		padding: 1rem 1rem 1rem 1.25rem;
-		border-left: 2px solid var(--highlight-own, #f6e7ae);
-		background: var(--landing-surface-2, #f2eee4);
+		border-left: 2px solid var(--own, #ffe27a);
+		background: var(--wash, #f0ece1);
 	}
 	/* \`display: block\` lets a wide table scroll inside the column instead of
 	   pushing the page sideways on narrow screens. */
@@ -187,25 +182,23 @@ const LEGAL_PAGE_CSS = `
 	}
 	.legal-static__prose th {
 		padding: 0.75rem;
-		border-bottom: 1px solid var(--landing-rule, #e4ded2);
+		border-bottom: 1px solid var(--rule, #e3ddcf);
 		text-align: left;
-		font-size: 0.6875rem;
+		font-size: 0.8125rem;
 		font-weight: 500;
-		letter-spacing: 0.1em;
-		text-transform: uppercase;
-		color: var(--landing-ink-muted, #6b645c);
+		color: var(--soft, #696157);
 	}
 	.legal-static__prose td {
 		padding: 0.75rem;
-		border-top: 1px solid var(--landing-rule, #e4ded2);
+		border-top: 1px solid var(--rule, #e3ddcf);
 		vertical-align: top;
 	}
 	.legal-static__footer {
 		margin-top: 4rem;
 		padding-top: 1.5rem;
-		border-top: 1px solid var(--landing-rule, #e4ded2);
+		border-top: 1px solid var(--rule, #e3ddcf);
 		font-size: 0.875rem;
-		color: var(--landing-ink-muted, #6b645c);
+		color: var(--soft, #696157);
 	}
 	.legal-static__footer a + a {
 		margin-left: 1.25rem;

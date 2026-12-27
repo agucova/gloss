@@ -10,10 +10,10 @@
 const NAME_PREFIX = "gloss-";
 
 /** Higher paints on top where highlights overlap. */
-const PRIORITY = new Map([
-	["hover", 2],
-	["active", 3],
-]);
+function priorityOf(style: string): number {
+	if (style.startsWith("active")) return 3;
+	return style.startsWith("hover") ? 2 : 1;
+}
 
 export class Painter {
 	private readonly styles = new Set<string>();
@@ -26,7 +26,7 @@ export class Painter {
 			return;
 		}
 		const highlight = new Highlight(...ranges);
-		highlight.priority = PRIORITY.get(style) ?? 1;
+		highlight.priority = priorityOf(style);
 		CSS.highlights.set(name, highlight);
 		this.styles.add(style);
 	}

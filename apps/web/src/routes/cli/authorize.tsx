@@ -7,7 +7,7 @@ import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
 import Loader from "@/components/loader";
-import { Logo } from "@/components/logo";
+import { LEAD, Page, TEXT_LINK, TITLE } from "@/components/page";
 import { Button } from "@/components/ui/button";
 import { errorMessage } from "@/lib/errors";
 import { requireSession } from "@/lib/require-session";
@@ -28,13 +28,10 @@ function CliAuthorizePage() {
 	if (!request) {
 		return (
 			<Frame>
-				<h1 className="text-lg font-medium tracking-tight text-foreground">
-					Nothing to authorize
-				</h1>
-				<p className="mt-2 text-sm leading-relaxed text-muted-foreground">
-					Run <code>gloss auth login</code> in your terminal to connect the CLI,
-					or{" "}
-					<Link className="underline underline-offset-4" to="/">
+				<h1 className={TITLE}>Nothing to authorize</h1>
+				<p className={`mt-3 ${LEAD}`}>
+					Run <Command /> in your terminal to connect the CLI, or{" "}
+					<Link className={TEXT_LINK} to="/">
 						go home
 					</Link>
 					.
@@ -65,25 +62,25 @@ function PendingRequest({ requestId }: { requestId: Id<"cliAuthPending"> }) {
 
 	if (pending === undefined) {
 		return (
-			<div className="flex min-h-[calc(100vh-4rem)] items-center justify-center">
+			<Frame>
 				<Loader />
-			</div>
+			</Frame>
 		);
 	}
 
 	if (pending.status !== "pending") {
 		return (
 			<Frame>
-				<h1 className="text-lg font-medium tracking-tight text-foreground">
+				<h1 className={TITLE}>
 					{pending.status === "expired"
 						? "This request has expired"
 						: pending.status === "approved"
 							? "This request was already approved"
 							: "Request not found"}
 				</h1>
-				<p className="mt-2 text-sm leading-relaxed text-muted-foreground">
-					Return to your terminal and run <code>gloss auth login</code> again to
-					start a fresh request.
+				<p className={`mt-3 ${LEAD}`}>
+					Return to your terminal and run <Command /> again to start a fresh
+					request.
 				</p>
 			</Frame>
 		);
@@ -115,80 +112,63 @@ function PendingRequest({ requestId }: { requestId: Id<"cliAuthPending"> }) {
 
 	return (
 		<Frame>
-			<div className="mb-8 flex flex-col items-center">
-				<Logo className="mb-4 h-10 w-auto text-foreground" />
-				<p className="text-xs tracking-widest text-muted-foreground uppercase">
-					CLI authorization
-				</p>
-			</div>
-
-			<h1 className="text-center text-xl font-medium tracking-tight text-foreground">
-				Grant the Gloss CLI read access?
-			</h1>
-			<p className="mt-3 text-center text-sm leading-relaxed text-muted-foreground">
-				An instance of the Gloss CLI on this device is requesting read-only
-				access to your highlights, bookmarks, tags, and comments. You can revoke
-				this access anytime from your settings.
+			<h1 className={TITLE}>Let the Gloss command line read your library?</h1>
+			<p className={`mt-3 ${LEAD}`}>
+				The Gloss command line, on this computer, is asking to read what you can
+				see in Gloss.
 			</p>
 
-			<ul className="mt-6 space-y-2 rounded-lg border border-border bg-muted/20 p-4 text-sm">
-				<Scope label="Read your highlights" />
-				<Scope label="Read your bookmarks and tags" />
-				<Scope label="Read visible friends' highlights" />
-				<Scope label="Cannot create, edit, or delete anything" emphasis />
+			<ul className="mt-6 list-disc space-y-1.5 pl-5 text-body marker:text-soft">
+				<li>Your highlights, comments, saved pages and tags</li>
+				<li>Highlights your friends share with you</li>
+				<li className="font-semibold">
+					It can't add, change or delete anything
+				</li>
 			</ul>
 
-			{seconds !== null && seconds > 0 && (
-				<p className="mt-4 text-center text-xs text-muted-foreground">
-					Expires in {Math.floor(seconds / 60)}:
-					{String(seconds % 60).padStart(2, "0")}
-				</p>
-			)}
-
-			<div className="mt-8 flex flex-col gap-3">
+			<div className="mt-7 flex gap-2">
 				<Button
-					className="h-10 w-full rounded-lg text-sm"
 					disabled={submitting !== null}
 					onClick={handleApprove}
+					size="lg"
 					type="button"
 				>
-					{submitting === "approve" ? (
-						<Loader className="size-4" inline />
-					) : (
-						"Approve"
-					)}
+					{submitting === "approve" && <Loader className="size-4" inline />}
+					Allow
 				</Button>
 				<Button
-					className="h-10 w-full rounded-lg text-sm"
 					disabled={submitting !== null}
 					onClick={handleDeny}
+					size="lg"
 					type="button"
-					variant="ghost"
+					variant="outline"
 				>
-					{submitting === "deny" ? (
-						<Loader className="size-4" inline />
-					) : (
-						"Deny"
-					)}
+					{submitting === "deny" && <Loader className="size-4" inline />}
+					Don't allow
 				</Button>
 			</div>
+			<p className="mt-4 text-meta text-soft">
+				You can take this back in settings at any time.
+				{seconds !== null && seconds > 0 && (
+					<>
+						{" "}
+						This request expires in {Math.floor(seconds / 60)}:
+						{String(seconds % 60).padStart(2, "0")}.
+					</>
+				)}
+			</p>
 		</Frame>
 	);
 }
 
 function Frame({ children }: { children: React.ReactNode }) {
-	return (
-		<div className="flex min-h-[calc(100vh-4rem)] flex-col items-center justify-center px-6 py-16">
-			<div className="relative w-full max-w-sm">{children}</div>
-		</div>
-	);
+	return <Page className="max-w-[560px]">{children}</Page>;
 }
 
-function Scope({ label, emphasis }: { label: string; emphasis?: boolean }) {
+function Command() {
 	return (
-		<li className={emphasis ? "text-foreground" : "text-muted-foreground"}>
-			<span className="mr-2 text-muted-foreground">•</span>
-			{label}
-		</li>
+		<code className="rounded-sm bg-wash px-1.5 py-0.5 font-mono text-[0.85em] text-ink">
+			gloss auth login
+		</code>
 	);
 }

@@ -4,6 +4,7 @@ import type { TabMessageResponse } from "../utils/messages";
 
 import { onAuthChange } from "../utils/auth-state";
 import { WEB_URL } from "../utils/env";
+import { onSettingsChange } from "../utils/settings-cache";
 import {
 	disableSite,
 	loadIndicatorCorner,
@@ -13,11 +14,13 @@ import { ensureFontLoaded } from "./font";
 import { getAnchor } from "./geometry";
 import highlightCss from "./highlight-styles.css?inline";
 import { type MountedUi, mountUi } from "./mount";
+import { arrangePeople } from "./people";
 import { hasSelection, readSelection } from "./selection";
 import { pageKey, PageSession } from "./session";
 import {
 	incomplete,
 	panel,
+	setByKeyboard,
 	setCorner,
 	setListOpen,
 	setPanel,
@@ -30,6 +33,8 @@ import {
 /** Clicks on these belong to the page, even where they are highlighted. */
 const INTERACTIVE =
 	"a[href], button, input, select, textarea, label, summary, video, audio, [role=button], [role=link], [contenteditable]";
+
+const MODIFIERS = new Set(["Alt", "Control", "Meta", "Shift"]);
 
 const SELECTION_DELAY_MS = 10;
 const KEYBOARD_SELECTION_DELAY_MS = 300;
@@ -60,6 +65,7 @@ export class PageController {
 		this.manager = new HighlightManager({
 			onChange: () => {
 				this.ui.ensureAttached();
+				arrangePeople(this.manager);
 				setPlacements((version) => version + 1);
 			},
 			onShadowRoot: styleShadowRoot,
@@ -128,11 +134,29 @@ export class PageController {
 
 		window.addEventListener("scroll", () => this.viewportChanged(), passive);
 		window.addEventListener("resize", () => this.viewportChanged(), passive);
+		// Headers that slide in and menus that open move things without either.
+		for (const type of ["transitionend", "animationend"]) {
+			window.addEventListener(
+				type,
+				(event) => {
+					if (!this.isOurs(event)) this.viewportChanged();
+				},
+				passive
+			);
+		}
 		const resizes = new ResizeObserver(() => this.viewportChanged());
 		resizes.observe(document.documentElement);
 		signal.addEventListener("abort", () => resizes.disconnect());
 
 		window.addEventListener("pointerdown", (e) => this.press(e), passive);
+		window.addEventListener(
+			"keydown",
+			({ key }) => {
+				// Held while clicking, these say nothing about how someone reads.
+				if (!MODIFIERS.has(key)) setByKeyboard(true);
+			},
+			passive
+		);
 		window.addEventListener("pointerup", (e) => this.release(e), passive);
 		window.addEventListener(
 			"pointercancel",
@@ -182,6 +206,10 @@ export class PageController {
 			"abort",
 			onAuthChange(() => void this.session.accountChanged())
 		);
+		signal.addEventListener(
+			"abort",
+			onSettingsChange((next) => void this.session.settingsChanged(next))
+		);
 	}
 
 	private isOurs(event: Event): boolean {
@@ -199,6 +227,7 @@ export class PageController {
 	// ─── Selecting ───────────────────────────────────────
 
 	private press(event: PointerEvent): void {
+		setByKeyboard(false);
 		if (this.isOurs(event)) return;
 		this.pointerDown = true;
 		setSelection(null);

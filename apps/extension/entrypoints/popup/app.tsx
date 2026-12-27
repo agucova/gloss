@@ -2,6 +2,7 @@ import {
 	Match,
 	Show,
 	Switch as Choose,
+	createEffect,
 	createResource,
 	createSignal,
 	onCleanup,
@@ -14,10 +15,16 @@ import {
 import { onAuthChange } from "../../utils/auth-state";
 import { WEB_URL } from "../../utils/env";
 import { sendMessage, sendTabMessage } from "../../utils/messages";
+import { openInOrdinaryWindow } from "../../utils/ordinary-window";
 import { initTheme } from "../../utils/theme";
 import { CuriusNotice } from "./curius-notice";
-import { classifyPage, findCurrentTab } from "./current-page";
-import { PageHighlights } from "./page-highlights";
+import {
+	classifyPage,
+	findCurrentTab,
+	mayAsk,
+	savesOnOpen,
+} from "./current-page";
+import { FriendsHere } from "./friends-here";
 import { SavePanel } from "./save-panel";
 import { Settings } from "./settings";
 import { ArrowIcon, Button, ChevronIcon, Logo, Switch } from "./ui";
@@ -43,6 +50,7 @@ async function loadPage() {
 	return {
 		...kind,
 		tabId: tab.id,
+		incognito: tab.incognito || browser.extension.inIncognitoContext,
 		metadata,
 		enabled: !disabled.includes(kind.domain),
 	};
@@ -55,11 +63,42 @@ export default function App() {
 	const [page, { mutate: setPage }] = createResource(loadPage);
 	const [settingsOpen, setSettingsOpen] = createSignal(false);
 	const [needsReload, setNeedsReload] = createSignal(false);
+	/**
+	 * Pressing the toolbar button saves the page. Settled once, as the popup
+	 * opens: signing in or turning Gloss on later isn't asking to save. Nor is
+	 * opening it in a private window or on a private network.
+	 */
+	const [opened, setOpened] = createSignal<{ toSave: boolean } | null>(null);
+
+	/** Known even on pages Gloss doesn't work on. */
+	const [isPrivateWindow] = createResource(async () => {
+		const tab = await findCurrentTab();
+		return tab?.incognito || browser.extension.inIncognitoContext;
+	});
 
 	onCleanup(onAuthChange(() => void refetchAuth()));
 
 	const user = () => auth.latest?.user?.name ?? null;
 	const offline = () => auth.latest?.reason === "unreachable";
+
+	createEffect(() => {
+		if (opened() || !auth.latest || page.state !== "ready") return;
+		if (isPrivateWindow.loading) return;
+		setOpened({
+			toSave: savesOnOpen({
+				signedIn: user() !== null,
+				offline: offline(),
+				page: page() ?? null,
+			}),
+		});
+	});
+
+	async function signIn() {
+		const url = `${WEB_URL}/login`;
+		if (!isPrivateWindow()) return await openTab(url);
+		await openInOrdinaryWindow(url);
+		window.close();
+	}
 
 	async function toggleSite() {
 		const current = page();
@@ -79,32 +118,14 @@ export default function App() {
 
 	return (
 		<div class="flex max-h-[600px] flex-col">
-			<header class="flex items-center justify-between gap-3 border-b border-border px-4 py-3">
-				<Logo class="h-5 w-auto shrink-0" />
-				<Show when={page()?.scriptable && page()}>
-					{(current) => (
-						<div class="flex min-w-0 items-center gap-2">
-							<span class="truncate text-xs text-muted-foreground">
-								{current().domain}
-							</span>
-							<Switch
-								checked={current().enabled}
-								label="Gloss on this site"
-								onChange={toggleSite}
-							/>
-						</div>
-					)}
-				</Show>
-			</header>
-
 			<main class="min-h-0 flex-1 overflow-y-auto">
 				<Show when={needsReload()}>
 					<p class="bg-secondary px-4 py-2 text-xs">
 						Reload the page to apply this.
 					</p>
 				</Show>
-				<Show when={user() && !offline()}>
-					<CuriusNotice />
+				<Show when={opened() && user() && !offline()}>
+					<CuriusNotice fromPrivateWindow={isPrivateWindow() ?? false} />
 				</Show>
 				<Show when={offline()}>
 					<output class="flex items-center justify-between gap-3 bg-secondary px-4 py-2 text-xs">
@@ -120,26 +141,29 @@ export default function App() {
 				</Show>
 
 				<Show
-					fallback={
-						<p class="px-4 py-6 text-[13px] text-muted-foreground">Loading…</p>
-					}
-					when={auth.latest && page.state === "ready"}
+					fallback={<p class="px-4 py-6 text-sm text-soft">Loading…</p>}
+					when={opened()}
 				>
 					<Choose>
 						<Match when={!user() && !offline()}>
-							<section class="px-4 py-6 text-center">
-								<p class="mb-4 text-sm text-muted-foreground">
+							<section class="px-4 pt-5 pb-6">
+								<Logo class="-ml-0.5 h-7 w-auto" />
+								<p class="mt-3 mb-4">
 									Sign in to save pages and highlight as you read.
 								</p>
-								<Button onClick={() => openTab(`${WEB_URL}/login`)}>
-									Sign in
-								</Button>
+								<Button onClick={signIn}>Sign in</Button>
+								<Show when={isPrivateWindow()}>
+									<p class="g-details mt-3">
+										This opens in an ordinary window. Gloss uses one account for
+										the whole browser.
+									</p>
+								</Show>
 							</section>
 						</Match>
 						<Match when={!page()}>
 							<section class="px-4 py-6">
-								<p class="text-sm font-medium">Gloss works on web pages</p>
-								<p class="mt-1 text-[13px] text-muted-foreground">
+								<h1 class="text-xl leading-tight">Gloss works on web pages</h1>
+								<p class="mt-1.5 text-sm text-soft">
 									Open an article to save it or highlight it.
 								</p>
 							</section>
@@ -148,18 +172,38 @@ export default function App() {
 							{(current) => (
 								<>
 									{/* Offline we can't tell whether the page is saved, and
-									    where Gloss is off it doesn't ask. */}
-									<Show when={!offline() && current().enabled}>
+									    where Gloss is off it doesn't ask. A page saved as the
+									    popup opened keeps its Undo when Gloss is turned off. */}
+									<Show
+										when={!offline() && (current().enabled || opened()?.toSave)}
+									>
 										<SavePanel
 											domain={current().domain}
+											incognito={current().incognito}
+											isPrivate={current().isPrivate}
 											metadata={current().metadata}
+											saveNow={opened()?.toSave === true}
 										/>
 									</Show>
 									<Show when={current().scriptable}>
-										<PageHighlights
-											enabled={current().enabled}
-											tabId={current().tabId}
-										/>
+										<Show when={!offline() && mayAsk(current())}>
+											<FriendsHere
+												enabled={current().enabled}
+												tabId={current().tabId}
+												url={current().metadata.url}
+												userId={auth.latest?.user?._id ?? null}
+											/>
+										</Show>
+										<div class="flex items-center justify-between gap-3 border-t border-rule px-4 py-2.5 text-sm">
+											<span class="min-w-0 truncate">
+												Gloss on {current().domain}
+											</span>
+											<Switch
+												checked={current().enabled}
+												label="Gloss on this site"
+												onChange={toggleSite}
+											/>
+										</div>
 									</Show>
 								</>
 							)}
@@ -168,7 +212,7 @@ export default function App() {
 				</Show>
 
 				<footer class="border-t border-border">
-					<div class="flex items-center justify-between px-4 py-3">
+					<div class="flex items-center justify-between px-4 py-2.5">
 						<Button
 							onClick={() => openTab(browser.runtime.getURL(HOME_PATH))}
 							variant="quiet"
@@ -184,7 +228,11 @@ export default function App() {
 						</Button>
 					</div>
 					<Show when={settingsOpen()}>
-						<Settings currentDomain={page()?.domain ?? null} user={user()} />
+						<Settings
+							currentDomain={page()?.domain ?? null}
+							fromPrivateWindow={isPrivateWindow() ?? false}
+							user={user()}
+						/>
 					</Show>
 				</footer>
 			</main>

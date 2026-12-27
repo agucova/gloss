@@ -4,6 +4,7 @@ import type { MessageResponse } from "../../utils/messages";
 
 import { WEB_URL } from "../../utils/env";
 import { isErrorResponse, sendMessage } from "../../utils/messages";
+import { openInOrdinaryWindow } from "../../utils/ordinary-window";
 import { Button, SectionTitle } from "./ui";
 
 const REFRESH_MS = 2000;
@@ -14,9 +15,12 @@ type Connected = Extract<
 >;
 
 /** Shows the connection. Connecting and managing it happen on the web app. */
-export function CuriusSection() {
+export function CuriusSection(props: { fromPrivateWindow: boolean }) {
 	const [status, { refetch }] = createResource(() =>
-		sendMessage({ type: "CURIUS_GET_STATUS" })
+		sendMessage({
+			type: "CURIUS_GET_STATUS",
+			fromPrivateWindow: props.fromPrivateWindow,
+		})
 	);
 	const loaded = () => {
 		const current = status.latest;
@@ -33,7 +37,9 @@ export function CuriusSection() {
 	onCleanup(() => clearInterval(timer));
 
 	async function openWeb(path: string) {
-		await browser.tabs.create({ url: `${WEB_URL}${path}` });
+		const url = `${WEB_URL}${path}`;
+		if (props.fromPrivateWindow) await openInOrdinaryWindow(url);
+		else await browser.tabs.create({ url });
 		window.close();
 	}
 
@@ -44,13 +50,20 @@ export function CuriusSection() {
 				<div class="mt-2 text-[13px]">
 					<Show
 						fallback={
-							<Button
-								class="w-full"
-								onClick={() => openWeb("/connect/curius")}
-								variant="outline"
-							>
-								Connect Curius
-							</Button>
+							<>
+								<Button
+									class="w-full"
+									onClick={() => openWeb("/connect/curius")}
+									variant="outline"
+								>
+									Connect Curius
+								</Button>
+								<Show when={props.fromPrivateWindow}>
+									<p class="g-details mt-2">
+										Connecting needs an ordinary window, so this opens in one.
+									</p>
+								</Show>
+							</>
 						}
 						when={connection()}
 					>

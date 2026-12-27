@@ -13,8 +13,9 @@ import {
 	type CuriusSearchEntry,
 	followedUserSchema,
 	followingRecentSchema,
-	highlightSchema,
-	savedPageSchema,
+	deletedSchema,
+	knownPageSchema,
+	pageHighlightSchema,
 	searchEntrySchema,
 } from "./schemas";
 import { applySetCookie, type CuriusSession } from "./session";
@@ -49,6 +50,12 @@ interface Operation {
 	/** The Curius account id the save belongs to. */
 	ownerId: string;
 }
+
+/** `kept` means the page has become the account's own, so we left it. */
+export type PageDeletion = "deleted" | "gone" | "kept";
+
+/** How far apart our clock and Curius' may be about the same save. */
+const SAME_SAVE_MS = 10 * 60 * 1000;
 
 export interface NewBookmark extends Operation {
 	url: string;
@@ -85,7 +92,7 @@ export interface CuriusApi {
 	getSearchIndex(userId: string): Promise<Parsed<CuriusSearchEntry>>;
 	/** The people this account follows. */
 	getFollowing(userId: string): Promise<Parsed<CuriusFollowedUser>>;
-	/** Recent highlights by people this account follows. */
+	/** Recent highlights by people this account follows, 50 at most. */
 	getFriendHighlights(limit: number): Promise<Parsed<CuriusFriendHighlight>>;
 
 	/** Save a page, unless it is saved already. */
@@ -93,10 +100,23 @@ export interface CuriusApi {
 		bookmark: NewBookmark
 	): Promise<{ linkId: string; alreadyExisted: boolean }>;
 	/** Save a highlight, unless that page already has one with this text. */
-	saveHighlight(
-		highlight: NewHighlight
-	): Promise<{ highlightId: string; alreadyExisted: boolean }>;
-	deleteHighlight(highlightId: string): Promise<void>;
+	saveHighlight(highlight: NewHighlight): Promise<{
+		highlightId: string;
+		alreadyExisted: boolean;
+		/** Whether this put the page itself in the account too. */
+		createdPage: boolean;
+	}>;
+	/** Given the page's address, does nothing if the highlight is gone. */
+	deleteHighlight(highlightId: string, url?: string): Promise<void>;
+	/**
+	 * Delete a page we saved at `savedAt`, if nothing has been added to it and
+	 * it is still the same save. Its highlights have to be deleted before.
+	 */
+	deletePage(page: {
+		url: string;
+		ownerId: string;
+		savedAt: number;
+	}): Promise<PageDeletion>;
 }
 
 export function parseEach<T>(
@@ -170,17 +190,24 @@ export class CuriusClient implements CuriusApi {
 	}
 
 	async saveBookmark(bookmark: NewBookmark) {
-		const saved = await this.getSavedPage(bookmark.url);
-		if (saved) return { linkId: saved.linkId, alreadyExisted: true };
+		const page = await this.getPage(bookmark.url);
+		if (page?.bookmark) return { linkId: page.link.id, alreadyExisted: true };
 		const data = await this.mutate("bookmark.create", describePage(bookmark));
 		const { link } = parse(createdBookmarkSchema, data);
 		return { linkId: link.id, alreadyExisted: false };
 	}
 
 	async saveHighlight(highlight: NewHighlight) {
-		const saved = await this.getSavedPage(highlight.url);
-		const twin = saved?.highlights.find(({ text }) => text === highlight.text);
-		if (twin) return { highlightId: twin.id, alreadyExisted: true };
+		const page = await this.getPage(highlight.url);
+		const twin = parseEach(
+			pageHighlightSchema,
+			page?.highlights ?? []
+		).items.find(
+			(h) => h.userId === highlight.ownerId && h.text === highlight.text
+		);
+		if (twin) {
+			return { highlightId: twin.id, alreadyExisted: true, createdPage: false };
+		}
 		// `position` is left out: it is optional, and places text in a PDF.
 		const data = await this.mutate("highlight.saveSnippet", {
 			...describePage(highlight),
@@ -190,24 +217,49 @@ export class CuriusClient implements CuriusApi {
 			contextAfter: highlight.contextAfter || undefined,
 		});
 		const { id } = parse(createdHighlightSchema, data);
-		return { highlightId: id, alreadyExisted: false };
+		return {
+			highlightId: id,
+			alreadyExisted: false,
+			createdPage: !page?.bookmark,
+		};
 	}
 
-	async deleteHighlight(highlightId: string) {
-		await this.mutate("highlight.delete", { id: toNumericId(highlightId) });
+	async deleteHighlight(highlightId: string, url?: string) {
+		const id = toNumericId(highlightId);
+		if (url !== undefined) {
+			const page = await this.getPage(url);
+			const listed = parseEach(pageHighlightSchema, page?.highlights ?? []);
+			const isThere = listed.items.some((h) => h.id === highlightId);
+			// If the list can't be read in full, trying is the only way to know.
+			if (!isThere && listed.dropped === 0) return;
+		}
+		await this.mutate("highlight.delete", { id });
 	}
 
-	private async getSavedPage(url: string) {
-		const saved = parse(
-			savedPageSchema,
+	async deletePage({
+		url,
+		ownerId,
+		savedAt,
+	}: Parameters<CuriusApi["deletePage"]>[0]): Promise<PageDeletion> {
+		const page = await this.getPage(url);
+		if (!page?.bookmark) return "gone";
+		const { id, createdAt } = page.bookmark;
+		// Deleted there and saved again would be the user's own save.
+		const age = Math.abs(Date.parse(createdAt ?? "") - savedAt);
+		if (!(age <= SAME_SAVE_MS) || !isUntouched(page, ownerId)) return "kept";
+		const data = await this.mutate("bookmark.delete", {
+			id: toNumericId(id),
+		});
+		parse(deletedSchema, data);
+		return "deleted";
+	}
+
+	/** What Curius knows about a page, which may only be other people's. */
+	private async getPage(url: string) {
+		return parse(
+			knownPageSchema,
 			await this.query("bookmark.getByUrl", { url })
 		);
-		return saved
-			? {
-					linkId: saved.link.id,
-					highlights: parseEach(highlightSchema, saved.highlights).items,
-				}
-			: null;
 	}
 
 	private async query(procedure: string, input?: unknown): Promise<unknown> {
@@ -292,6 +344,32 @@ function parse<T>(schema: z.ZodType<T>, data: unknown): T {
 	throw new CuriusError(
 		"unexpected_response",
 		"Curius answered in a form we don't recognize"
+	);
+}
+
+/**
+ * Whether the account has done nothing with a page but save it. Anything we
+ * can't read counts as something, since a deleted page can't be brought back.
+ *
+ * `updatedAt` is no help: we don't know whether Curius changes it when a
+ * highlight is added or deleted, which Gloss does itself. So an edit to a field
+ * that isn't checked here, such as the title, goes unnoticed.
+ */
+function isUntouched(
+	{ bookmark, highlights }: NonNullable<z.infer<typeof knownPageSchema>>,
+	ownerId: string
+): boolean {
+	if (!bookmark || !highlights) return false;
+	const { note, isFavorite, isToRead, tags } = bookmark;
+	const { items, dropped } = parseEach(pageHighlightSchema, highlights);
+	return (
+		(note === null || note === "") &&
+		isFavorite === false &&
+		isToRead === false &&
+		Array.isArray(tags) &&
+		tags.length === 0 &&
+		dropped === 0 &&
+		!items.some((h) => h.userId === ownerId)
 	);
 }
 

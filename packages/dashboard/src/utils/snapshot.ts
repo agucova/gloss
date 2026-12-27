@@ -1,7 +1,7 @@
 import type { HomeSnapshot } from "../types";
 
 const KEY = "gloss:home";
-const VERSION = 2;
+const VERSION = 3;
 
 /**
  * Last rendered home content, kept so a new tab paints it immediately instead
@@ -13,8 +13,7 @@ export function readSnapshot(): HomeSnapshot | null {
 		const raw = localStorage.getItem(KEY);
 		if (!raw) return null;
 		const parsed = JSON.parse(raw) as { version?: number } & HomeSnapshot;
-		if (parsed.version !== VERSION || !Array.isArray(parsed.stream))
-			return null;
+		if (parsed.version !== VERSION || !Array.isArray(parsed.pages)) return null;
 		return parsed;
 	} catch {
 		return null;

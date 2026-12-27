@@ -25,7 +25,6 @@ const BODY = privacyMarkdown.replace(/^#\s+.*\n+/, "");
 function PrivacyRoute() {
 	return (
 		<LegalPage
-			eyebrow="Privacy"
 			title="Privacy Policy"
 			lead="How Gloss collects, uses, and protects the data you create while highlighting webpages."
 			content={BODY}

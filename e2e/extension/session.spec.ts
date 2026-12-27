@@ -13,6 +13,7 @@ import {
 	expect,
 	signIn,
 	signInOnWeb,
+	stopWorker,
 	test,
 } from "../fixtures/extension";
 import { expectHighlights, openArticle } from "../fixtures/highlights";
@@ -48,10 +49,7 @@ test("the session outlives the service worker", async ({
 	await popup.getByRole("button", { name: "Settings" }).click();
 	await expect(popup.getByRole("button", { name: "Sign out" })).toBeVisible();
 
-	const workers = await context.newPage();
-	await workers.goto("chrome://serviceworker-internals");
-	await workers.getByRole("button", { name: "Stop" }).first().click();
-	await expect(workers.getByText("STOPPED").first()).toBeVisible();
+	await stopWorker(context);
 
 	await popup.reload();
 	await popup.getByRole("button", { name: "Settings" }).click();

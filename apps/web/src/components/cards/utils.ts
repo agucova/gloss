@@ -1,15 +1,3 @@
-export { formatRelativeTime } from "@gloss/dashboard";
-
-const WWW_REGEX = /^www\./;
-
-export function getDomain(url: string): string {
-	try {
-		return new URL(url).hostname.replace(WWW_REGEX, "");
-	} catch {
-		return url;
-	}
-}
-
 export interface Saved {
 	_creationTime: number;
 	/** Set for imports, which keep the date they were first saved elsewhere. */
@@ -25,10 +13,10 @@ export function savedTime(item: Saved): number {
 export interface CuriusFields {
 	importSource?: string;
 	toCurius?: boolean;
-	curius?: { state: "none" | "waiting" | "sent"; createdByGloss: boolean };
-}
-
-/** Its audience leaves Curius out, but a public copy is there all the same. */
-export function isStillOnCurius(item: CuriusFields): boolean {
-	return item.curius?.state === "sent" && !item.toCurius;
+	curius?: {
+		state: "none" | "waiting" | "sent";
+		createdByGloss: boolean;
+		/** Asked for, but until it's done the copy is still public. */
+		removing?: true;
+	};
 }

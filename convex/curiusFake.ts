@@ -19,6 +19,7 @@ import { isDevDeployment, isTestEmail } from "./lib/testUsers";
  */
 
 const PAGE_SIZE = 30;
+const MAX_RECENT = 50;
 const MAX_REQUESTS = 500;
 
 const bookmarkValidator = v.object({
@@ -28,10 +29,25 @@ const bookmarkValidator = v.object({
 	toRead: v.optional(v.boolean()),
 	favorite: v.optional(v.boolean()),
 	createdAt: v.optional(v.string()),
+	/** Set once it was deleted. Curius goes on knowing the page itself. */
+	deleted: v.optional(v.boolean()),
 	/** Null marks one that was deleted. */
 	highlights: v.optional(v.array(v.union(v.string(), v.null()))),
-	/** Positions in `highlights` that someone commented on. */
+	tags: v.optional(v.array(v.string())),
+	/** Positions in `highlights` that someone else commented on. */
 	commented: v.optional(v.array(v.number())),
+	/** The user's own comments, by position in `highlights`. */
+	comments: v.optional(
+		v.array(
+			v.object({
+				on: v.number(),
+				text: v.string(),
+				createdAt: v.optional(v.string()),
+				/** Index in this list of the comment it answers. */
+				replyTo: v.optional(v.number()),
+			})
+		)
+	),
 });
 const friendHighlightValidator = v.object({
 	url: v.string(),
@@ -61,18 +77,26 @@ function findFake(ctx: QueryCtx, userId: Id<"users">) {
 		.first();
 }
 
+/** A page somebody else saved, which Curius then tells everyone about. */
+const knownPageValidator = v.object({
+	url: v.string(),
+	highlights: v.optional(v.array(v.string())),
+});
+type KnownPage = Infer<typeof knownPageValidator>;
+
 /** Set what is given, keep the rest, and return what has happened so far. */
 export const configure = internalMutation({
 	args: {
 		email: v.string(),
 		/** Overrides the deployment's switch for this user. */
-		savingToCurius: v.optional(v.boolean()),
+		savingToCurius: v.optional(v.union(v.boolean(), v.literal("paused"))),
 		/** Overrides of TIMINGS in lib/curiusSync.ts, in milliseconds. */
 		timings: v.optional(v.record(v.string(), v.number())),
 		account: v.optional(
 			v.object({ id: v.string(), name: v.string(), handle: v.string() })
 		),
 		library: v.optional(v.array(bookmarkValidator)),
+		knownPages: v.optional(v.array(knownPageValidator)),
 		friendHighlights: v.optional(v.array(friendHighlightValidator)),
 		following: v.optional(
 			v.array(
@@ -115,7 +139,7 @@ export const configure = internalMutation({
 		return {
 			requests,
 			writes: requests.filter((r) => r.method !== "GET"),
-			library: (fake?.library ?? []) as Bookmark[],
+			library: ((fake?.library ?? []) as Bookmark[]).filter((b) => !b.deleted),
 		};
 	},
 });
@@ -139,6 +163,16 @@ export const respond = internalMutation({
 		const input = JSON.parse(text || "{}") as Record<string, unknown>;
 
 		const requests = fake.requests as Request[];
+		if (procedure === "highlight.followingRecent") {
+			const refusal = refuseLimit(input.limit);
+			if (refusal) {
+				const request = { method, procedure, input, status: 400 };
+				await ctx.db.patch(fake._id, {
+					requests: [...requests, request].slice(-MAX_REQUESTS),
+				});
+				return { status: 400, body: refusal };
+			}
+		}
 		let result: unknown;
 		const failure =
 			fake.failWith ?? (method === "GET" ? undefined : fake.failWritesWith);
@@ -166,23 +200,131 @@ export const respond = internalMutation({
 	},
 });
 
+/** Curius takes at most 50 here, and answers more with a validation error. */
+function refuseLimit(limit: unknown): string | null {
+	if (typeof limit === "number" && limit <= MAX_RECENT) return null;
+	const issue = {
+		code: "too_big",
+		maximum: MAX_RECENT,
+		path: ["limit"],
+		message: `Too big: expected number to be <=${MAX_RECENT}`,
+	};
+	return JSON.stringify({
+		error: {
+			message: JSON.stringify([issue]),
+			code: -32_600,
+			data: { code: "BAD_REQUEST", httpStatus: 400 },
+		},
+	});
+}
+
 /** Ids are positions, which stay put because nothing is ever taken out. */
 const linkId = (index: number) => index + 1;
+/** Unlike the link's, which is easily confused with it. */
+const bookmarkId = (index: number) => 300_000 + index;
 const highlightId = (index: number, position: number) =>
 	linkId(index) * 1000 + position;
 
-function describe(bookmark: Bookmark, index: number) {
+type Described = ReturnType<typeof describe>;
+
+/** The user's own save if there is one, and everyone's highlights. */
+function describeKnownPage(
+	fake: Doc<"curiusFakes">,
+	url: string,
+	library: Described[]
+) {
+	const own = library.find(({ link }) => link.url === url);
+	const known = (fake.knownPages ?? []) as KnownPage[];
+	const others = known.find((page) => page.url === url);
+	const saved = (fake.library ?? []) as Bookmark[];
+	const wasSaved = saved.findIndex((bookmark) => bookmark.url === url);
+	if (!own && !others && wasSaved === -1) return null;
+	const { id: userId } = fake.account as Account;
+	const { link, highlights = [], notes: _, ...bookmark } = own ?? {};
+	return {
+		link: link ?? { id: others ? 5000 : linkId(wasSaved), url, title: null },
+		bookmark: own ? { ...bookmark, updatedAt: own.createdAt } : null,
+		owner: own ? { id: userId } : SOMEONE_ELSE,
+		notes: [],
+		mentions: [],
+		highlights: [
+			...highlights.map((h) => ({ ...h, userId })),
+			...(others?.highlights ?? []).map((text, index) => ({
+				id: 800_000 + index,
+				text,
+				userId: SOMEONE_ELSE.id,
+			})),
+		],
+	};
+}
+
+interface Account {
+	id: string;
+	name: string;
+	handle: string;
+}
+const SOMEONE_ELSE = { id: "curius_other", name: "Other", handle: "other" };
+
+function describeComments(
+	bookmark: Bookmark,
+	index: number,
+	position: number,
+	account: Account
+) {
+	const at = highlightId(index, position);
+	const describeOne = (
+		number: number,
+		text: string,
+		{ id, name, handle }: Account,
+		createdAt = "2024-01-02T00:00:00.000Z",
+		parentId: number | null = null
+	) => ({
+		id: at * 100 + number,
+		createdAt,
+		updatedAt: createdAt,
+		userId: id,
+		highlightId: at,
+		linkId: null,
+		sourceBookmarkId: null,
+		text,
+		parentId,
+		user: { id, name, handle, updatedAt: createdAt },
+		mentionedUsers: [],
+	});
+	const own = (bookmark.comments ?? []).flatMap((c, number) =>
+		c.on === position
+			? [
+					describeOne(
+						number,
+						c.text,
+						account,
+						c.createdAt,
+						c.replyTo === undefined ? null : at * 100 + c.replyTo
+					),
+				]
+			: []
+	);
+	return bookmark.commented?.includes(position)
+		? [...own, describeOne(99, "A comment", SOMEONE_ELSE)]
+		: own;
+}
+
+function describe(bookmark: Bookmark, index: number, account: Account) {
 	const { url, title = null } = bookmark;
 	const { createdAt = "2024-01-01T00:00:00.000Z" } = bookmark;
 	return {
-		id: linkId(index),
+		id: bookmarkId(index),
 		note: bookmark.note ?? null,
 		notes: [],
 		isFavorite: bookmark.favorite ?? false,
 		isToRead: bookmark.toRead ?? false,
 		createdAt,
 		link: { id: linkId(index), url, title, snippet: null },
-		tags: [],
+		tags: (bookmark.tags ?? []).map((name, number) => ({
+			id: number + 1,
+			name,
+			slug: name.toLowerCase().replaceAll(" ", "-"),
+		})),
 		highlights: (bookmark.highlights ?? []).flatMap((text, position) =>
 			text === null
 				? []
@@ -191,9 +333,7 @@ function describe(bookmark: Bookmark, index: number) {
 							id: highlightId(index, position),
 							text,
 							createdAt,
-							comments: bookmark.commented?.includes(position)
-								? [{ text: "A comment" }]
-								: [],
+							comments: describeComments(bookmark, index, position, account),
 						},
 					]
 		),
@@ -205,16 +345,23 @@ function answerQuery(
 	procedure: string,
 	input: Record<string, unknown>
 ): unknown {
-	const library = ((fake.library ?? []) as Bookmark[]).map(describe);
+	const account = fake.account as Account;
+	const saved = (fake.library ?? []) as Bookmark[];
+	const library = saved.flatMap((bookmark, index) =>
+		bookmark.deleted ? [] : [describe(bookmark, index, account)]
+	);
 	switch (procedure) {
 		case "user.me":
 			return { ...fake.account, legacyId: null, bookmarkCount: library.length };
 		case "user.following":
-			return fake.following ?? [];
+			return ((fake.following ?? []) as Account[]).map((person) => ({
+				...person,
+				updatedAt: "2024-01-01T00:00:00.000Z",
+			}));
 		case "bookmark.listAllForSearch":
 			return library.map(({ link }) => link);
 		case "bookmark.getByUrl":
-			return library.find(({ link }) => link.url === input.url) ?? null;
+			return describeKnownPage(fake, String(input.url), library);
 		case "bookmark.listByHandle": {
 			const start = Number(input.page ?? 0) * PAGE_SIZE;
 			const isToRead = input.filter === "toRead";
@@ -275,11 +422,23 @@ async function applyWrite(
 		return {};
 	}
 
-	const known = library.findIndex(({ url }) => url === input.url);
+	if (procedure === "bookmark.delete") {
+		const at = Number(input.id) - bookmarkId(0);
+		const bookmark = library[at];
+		if (!bookmark || bookmark.deleted) return undefined;
+		library[at] = { ...bookmark, deleted: true };
+		await store();
+		return { success: true };
+	}
+
+	const known = library.findIndex(
+		({ url, deleted }) => url === input.url && !deleted
+	);
 	const index = known === -1 ? library.length : known;
 	const bookmark = library[index] ?? {
 		url: String(input.url),
 		title: String(input.title ?? ""),
+		createdAt: new Date().toISOString(),
 	};
 	if (procedure === "bookmark.create") {
 		library[index] = bookmark;

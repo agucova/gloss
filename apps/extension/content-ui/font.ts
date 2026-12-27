@@ -1,5 +1,5 @@
 /**
- * Loads the Satoshi faces the content UI is set in.
+ * Loads the typeface the content UI is set in.
  *
  * The files ship inside the extension and are registered through the
  * FontFace API against `browser.runtime.getURL`, so rendering never depends
@@ -12,10 +12,9 @@
  * `@font-face` declared inside a shadow tree is not honored; the descriptors
  * are still only referenced by the shadow UI's own `font-family` rules.
  */
-const FACES = [
-	{ file: "/fonts/Satoshi-Regular.woff2", weight: "400" },
-	{ file: "/fonts/Satoshi-Medium.woff2", weight: "500" },
-	{ file: "/fonts/Satoshi-Bold.woff2", weight: "700" },
+const FILES = [
+	{ name: "latin", range: "U+0-FF, U+131, U+152-153, U+2000-206F, U+20AC" },
+	{ name: "latin-ext", range: "U+100-130, U+132-151, U+154-24F, U+1E00-1EFF" },
 ] as const;
 
 let fontInjected = false;
@@ -24,12 +23,13 @@ export function ensureFontLoaded(): void {
 	if (fontInjected) return;
 	fontInjected = true;
 
-	for (const face of FACES) {
+	for (const { name, range } of FILES) {
 		try {
 			const font = new FontFace(
-				"Satoshi",
-				`url(${browser.runtime.getURL(face.file)}) format("woff2")`,
-				{ weight: face.weight, style: "normal", display: "swap" }
+				// A name of our own, since the page may use this typeface too.
+				"Gloss Instrument Sans",
+				`url(${browser.runtime.getURL(`/fonts/instrument-sans/instrument-sans-${name}-wght-normal.woff2`)}) format("woff2")`,
+				{ weight: "400 700", unicodeRange: range, display: "swap" }
 			);
 			void font.load().then(
 				(loaded) => {
@@ -41,7 +41,7 @@ export function ensureFontLoaded(): void {
 				() => undefined
 			);
 		} catch (error) {
-			console.warn("[Gloss] Failed to register font:", face.file, error);
+			console.warn("[Gloss] Failed to register font:", name, error);
 		}
 	}
 }

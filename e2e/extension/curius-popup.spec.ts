@@ -21,6 +21,8 @@ const SAVING: Setup = {
 	sendNewSaves: true,
 	timings: { graceMs: 0 },
 };
+/** Time enough to change something before it is sent. */
+const HELD: Setup = { ...SAVING, timings: { graceMs: 6000 } };
 
 /** Open the popup over a new article, as `user`. */
 async function openPopup(
@@ -49,9 +51,14 @@ async function showPopup(context: BrowserContext) {
 
 const audience = (popup: Page) =>
 	popup.getByRole("combobox", { name: "Who can see it" });
+/** Anything it says about Curius, apart from the choices. */
+const aboutCurius = (popup: Page) =>
+	popup.locator("output, p").filter({ hasText: /curius/i });
 const saveButton = (popup: Page) =>
 	popup.getByRole("button", { name: "Save page" });
-const saved = (popup: Page) => popup.getByRole("button", { name: "Saved" });
+/** Opening the popup saves the page by itself. */
+const saved = (popup: Page) => popup.getByText("Saved.", { exact: true });
+const undo = (popup: Page) => popup.getByRole("button", { name: "Undo" });
 
 async function writtenUrls(user: TestUser) {
 	return (await curius(user)).writes.map(({ input }) => input.url);
@@ -101,19 +108,18 @@ for (const [bookmarks, withoutCurius, withCurius] of [
 	}) => {
 		const ada = await newUser("Ada");
 		const { popup, url } = await openPopup(context, ada, {
-			connect: SAVING,
+			connect: HELD,
 			bookmarks,
 		});
+		await expect(saved(popup)).toBeVisible();
 		await expect(audience(popup).locator("option")).toHaveText(WITH_CURIUS);
 		await expect(chosen(popup)).toHaveText(withCurius);
-		await saveButton(popup).click();
-		await expect(saved(popup)).toBeVisible();
 		await expect.poll(() => writtenUrls(ada)).toEqual([url]);
 
 		const second = await showPopup(context);
-		await audience(second.popup).selectOption({ label: withoutCurius });
-		await saveButton(second.popup).click();
 		await expect(saved(second.popup)).toBeVisible();
+		await audience(second.popup).selectOption({ label: withoutCurius });
+		await expect(chosen(second.popup)).toHaveText(withoutCurius);
 		expect(await writtenUpToControl(ada)).toEqual([url]);
 		expect(await storedAudiences(ada)).toMatchObject({
 			[url]: bookmarks,
@@ -133,41 +139,44 @@ test("private bookmarks start at Only me and stay in Gloss", async ({
 	});
 	await expect(audience(popup).locator("option")).toHaveText(WITH_CURIUS);
 	await expect(chosen(popup)).toHaveText("Only me");
-	await saveButton(popup).click();
 	await expect(saved(popup)).toBeVisible();
 	expect(await writtenUpToControl(ada)).toEqual([]);
 	expect(await storedAudiences(ada)).toMatchObject({ [url]: "private" });
 });
 
-test("a page saved as Only me is private though the setting is public", async ({
+test("a page made Only me in time never goes, though the setting is public", async ({
 	context,
 	newUser,
 }) => {
 	const ada = await newUser("Ada");
 	const { popup, url } = await openPopup(context, ada, {
-		connect: SAVING,
+		connect: HELD,
 		bookmarks: "public",
 	});
-	await audience(popup).selectOption({ label: "Only me" });
-	await saveButton(popup).click();
 	await expect(saved(popup)).toBeVisible();
+	await audience(popup).selectOption({ label: "Only me" });
+	await expect
+		.poll(() => storedAudiences(ada))
+		.toMatchObject({ [url]: "private" });
+	await expect(aboutCurius(popup)).toHaveCount(0);
 	expect(await writtenUpToControl(ada)).toEqual([]);
 	expect(await storedAudiences(ada)).toMatchObject({ [url]: "private" });
 });
 
-test("a page saved to read later never goes, even once it is read and tagged", async ({
+test("a page put by to read later never goes, even once it is read and tagged", async ({
 	context,
 	newUser,
 }) => {
 	const ada = await newUser("Ada");
 	const { popup } = await openPopup(context, ada, {
-		connect: SAVING,
+		connect: HELD,
 		bookmarks: "public",
 	});
+	await expect(saved(popup)).toBeVisible();
 	const readLater = popup.getByRole("button", { name: "Read later" });
 	await readLater.click();
 	await expect(readLater).toHaveAttribute("aria-pressed", "true");
-	await expect(saved(popup)).toBeVisible();
+	await expect(audience(popup).locator("option")).toHaveText(PLAIN);
 	await readLater.click();
 	await expect(readLater).toHaveAttribute("aria-pressed", "false");
 	const tag = popup.getByRole("textbox", { name: "Add a tag" });
@@ -179,19 +188,24 @@ test("a page saved to read later never goes, even once it is read and tagged", a
 	expect(await writtenUpToControl(ada)).toEqual([]);
 });
 
-test("Favorite saves with the audience shown", async ({ context, newUser }) => {
+test("a page saved again after Undo uses the audience shown", async ({
+	context,
+	newUser,
+}) => {
 	const ada = await newUser("Ada");
 	const { popup } = await openPopup(context, ada, {
-		connect: SAVING,
+		connect: HELD,
 		bookmarks: "public",
 	});
+	await undo(popup).click();
+	await expect(saveButton(popup)).toBeEnabled();
+	await expect(chosen(popup)).toHaveText("Anyone, and on Curius");
 	await audience(popup).selectOption({ label: "Anyone" });
 	await popup.getByRole("button", { name: "Favorite" }).click();
 	await expect(saved(popup)).toBeVisible();
 	const second = await showPopup(context);
-	await expect(audience(second.popup)).toBeVisible();
-	await second.popup.getByRole("button", { name: "Favorite" }).click();
 	await expect(saved(second.popup)).toBeVisible();
+	await expect.poll(() => writtenUrls(ada)).toEqual([second.url]);
 	expect(await writtenUpToControl(ada)).toEqual([second.url]);
 });
 
@@ -205,16 +219,13 @@ test("the first save says so once, and turning off stops this and later ones", a
 		connect,
 		bookmarks: "public",
 	});
-	await expect(audience(popup)).toBeVisible();
-	await saveButton(popup).click();
 	const notice =
-		"Saved. It's going to your Curius too, where anyone can see it.";
+		"Only you can see this for the first 30 seconds. Then it goes to your Curius too, where anyone can see it.";
 	await expect(popup.getByText(notice)).toBeVisible();
 	await popup.getByRole("button", { name: "Turn off" }).click();
 	await expect(popup.getByText(notice)).toHaveCount(0);
 
 	const second = await showPopup(context);
-	await saveButton(second.popup).click();
 	await expect(saved(second.popup)).toBeVisible();
 	await expect(second.popup.getByText(/curius/i)).toHaveCount(0);
 
@@ -224,37 +235,49 @@ test("the first save says so once, and turning off stops this and later ones", a
 	expect(await writtenUrls(ada)).toEqual([]);
 });
 
-test("a waiting save can be kept in Gloss, and a sent one says it stays", async ({
+test("a waiting save can be undone or kept in Gloss, and a sent one stays", async ({
 	context,
 	newUser,
 }) => {
 	const ada = await newUser("Ada");
 	await ada.client.mutation(api.curius.markFirstSendShown, {});
-	const { popup, url } = await openPopup(context, ada, {
-		connect: { ...SAVING, timings: { graceMs: 5000 } },
+	const { popup } = await openPopup(context, ada, {
+		connect: { ...SAVING, timings: { graceMs: 10_000 } },
 		bookmarks: "public",
 	});
-	await expect(audience(popup)).toBeVisible();
+	const held =
+		"Only you can see this for the first 30 seconds. Change it or undo before then.";
+	await expect(popup.getByText(held)).toBeVisible();
+	await undo(popup).click();
+	// Saved on purpose, it isn't held in Gloss.
 	await saveButton(popup).click();
-	await expect(popup.getByText("Waiting to go to Curius")).toBeVisible();
-	await popup.getByRole("button", { name: "Keep it in Gloss" }).click();
-	await expect(popup.getByText("Waiting to go to Curius")).toHaveCount(0);
+	await expect(popup.getByText(/^Not on Curius yet/)).toBeVisible();
+	await undo(popup).click();
+	await expect(saveButton(popup)).toBeEnabled();
 
-	const second = await showPopup(context);
-	await expect(audience(second.popup)).toBeVisible();
-	await saveButton(second.popup).click();
-	await expect.poll(() => writtenUrls(ada)).toEqual([second.url]);
-	expect(await writtenUrls(ada)).not.toContain(url);
-	await second.popup.reload();
-	await expect(second.popup.getByText("Also on Curius")).toBeVisible();
-	await saved(second.popup).click();
-	await expect(
-		second.popup.getByText("Deleted from Gloss. It's still on Curius.")
-	).toBeVisible();
-	expect(await writtenUrls(ada)).toEqual([second.url]);
+	const kept = await showPopup(context);
+	await expect(kept.popup.getByText(held)).toBeVisible();
+	await kept.popup.reload();
+	await expect(kept.popup.getByText(held)).toBeVisible();
+	await expect(chosen(kept.popup)).toHaveText("Anyone, and on Curius");
+	await audience(kept.popup).selectOption({ label: "Only me" });
+	await expect(aboutCurius(kept.popup)).toHaveCount(0);
+	await expect(kept.popup.getByText(held)).toHaveCount(0);
+
+	const sent = await showPopup(context);
+	await expect(saved(sent.popup)).toBeVisible();
+	await expect
+		.poll(() => writtenUrls(ada), { timeout: 25_000 })
+		.toEqual([sent.url]);
+	await sent.popup.reload();
+	await expect(sent.popup.getByText("Also on Curius")).toBeVisible();
+	await sent.popup.getByRole("button", { name: "Delete" }).click();
+	await expect(sent.popup.getByText("Deleted from Gloss.")).toBeVisible();
+	await expect(sent.popup.getByText("It's still on Curius.")).toBeVisible();
+	expect(await writtenUrls(ada)).toEqual([sent.url]);
 });
 
-test("when the settings can't be checked, the page stays in Gloss", async ({
+test("when the settings can't be checked, nothing is saved until asked", async ({
 	context,
 	newUser,
 }) => {
@@ -273,6 +296,7 @@ test("when the settings can't be checked, the page stays in Gloss", async ({
 		)
 	).toBeVisible();
 	await expect(audience(popup)).toHaveCount(0);
+	expect(await storedAudiences(ada)).toEqual({});
 	await saveButton(popup).click();
 	await expect(saved(popup)).toBeVisible();
 	expect(await writtenUpToControl(ada)).toEqual([]);
@@ -294,10 +318,9 @@ for (const [name, connect] of Object.entries(NOT_SENDING)) {
 			connect,
 			bookmarks: "public",
 		});
+		await expect(saved(popup)).toBeVisible();
 		await expect(audience(popup).locator("option")).toHaveText(PLAIN);
 		await expect(chosen(popup)).toHaveText("Anyone");
-		await saveButton(popup).click();
-		await expect(saved(popup)).toBeVisible();
 		await expect(popup.getByText(/curius/i)).toHaveCount(0);
 		const bookmark = await ada.client.query(api.bookmarks.list, {
 			paginationOpts: { numItems: 10, cursor: null },
@@ -306,3 +329,26 @@ for (const [name, connect] of Object.entries(NOT_SENDING)) {
 		if (connect) expect((await curius(ada)).writes).toEqual([]);
 	});
 }
+
+test("a page Gloss sent can be taken off Curius after deleting it", async ({
+	context,
+	newUser,
+}) => {
+	const ada = await newUser("Ada");
+	const { popup, url } = await openPopup(context, ada, {
+		connect: SAVING,
+		bookmarks: "public",
+	});
+	await expect.poll(() => writtenUrls(ada)).toEqual([url]);
+
+	// The popup learns that the page was sent when it opens.
+	await popup.reload();
+	await expect(popup.getByText("Also on Curius")).toBeVisible();
+	await popup.getByRole("button", { name: "Delete" }).click();
+	await expect(popup.getByText(/It's still on Curius\./)).toBeVisible();
+	await popup.getByRole("button", { name: "Remove it there" }).click();
+	await expect(popup.getByText("Removing it from Curius.")).toBeVisible();
+	await expect
+		.poll(async () => JSON.stringify((await curius(ada)).library).includes(url))
+		.toBe(false);
+});

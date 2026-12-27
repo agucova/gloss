@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { api, internal } from "./_generated/api";
 import { openSession, sealSession } from "./lib/curiusSession";
-import { onlyPermitted } from "./lib/curiusTransport";
+import { logRefusals, onlyPermitted } from "./lib/curiusTransport";
 import {
 	connectCurius,
 	curiusSession,
@@ -92,7 +92,7 @@ describe("what a session is used for", () => {
 			["https://curius.app/trpc/user.deleteAccount", "POST"],
 			["https://curius.app/trpc/user.updateEmail", "POST"],
 			["https://curius.app/trpc/user.follow", "POST"],
-			["https://curius.app/trpc/bookmark.delete", "POST"],
+			["https://curius.app/trpc/bookmark.delete", "GET"],
 			["https://curius.app/trpc/user.me", "POST"],
 			["https://curius.app/trpc/bookmark.create", "GET"],
 			// tRPC runs several procedures when they are joined by commas.
@@ -106,6 +106,32 @@ describe("what a session is used for", () => {
 		expect(send).not.toHaveBeenCalled();
 		await request("https://curius.app/trpc/user.me", { method: "GET" });
 		expect(send).toHaveBeenCalledOnce();
+	});
+
+	it("logs what Curius objected to, by name and never by value", async () => {
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const issues = [
+			{ code: "too_big", path: ["limit"], message: "secret 1" },
+			{ code: "secret-2!", path: ["input", 3, "secret 3"] },
+		];
+		const refuse = (body: string, status = 400) =>
+			logRefusals(async () => new Response(body, { status }))(
+				"https://curius.app/trpc/user.me?input=secret",
+				{ method: "GET" }
+			);
+		const body = JSON.stringify({ error: { message: JSON.stringify(issues) } });
+		const response = await refuse(body);
+		// Still readable by whoever asked.
+		expect(await response.text()).toBe(body);
+		await refuse(JSON.stringify({ error: { message: "secret 4" } }));
+		await refuse("secret 5");
+		await refuse("fine", 200);
+		expect(warn.mock.calls).toEqual([
+			["[curius] user.me answered 400: limit.too_big, input.?.?.?"],
+			["[curius] user.me answered 400: unknown fields"],
+			["[curius] user.me answered 400: unknown fields"],
+		]);
+		warn.mockRestore();
 	});
 
 	it("only reads the account until the user confirms it", async () => {

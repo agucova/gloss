@@ -13,18 +13,47 @@ export interface PauseNotice {
 
 const DETAILS = { label: "Details", href: "/settings#curius" };
 
+/** Removals come first, since what someone removed is still public. */
+function removalNotice(cause: PauseCause, removing: number): PauseNotice {
+	const [things, them] =
+		removing === 1
+			? ["1 thing you removed is", "it"]
+			: [`${removing} things you removed are`, "them"];
+	const text = `${things} still public on Curius`;
+	switch (cause) {
+		case "login":
+			return {
+				text: `${text}. Log in and we'll remove ${them}.`,
+				link: { label: "Log in to Curius", href: "/connect/curius" },
+			};
+		case "unreachable":
+			return {
+				text: `${text}. We'll remove ${them} as soon as we can.`,
+				link: DETAILS,
+			};
+		case "changed":
+			return {
+				text: `${text}, and Gloss can't remove ${them} until it's updated. You can delete ${them} there.`,
+				link: { label: "Open Curius", href: "https://curius.app" },
+			};
+	}
+}
+
 /**
  * The one line shown while syncing with Curius is paused. `href` is a path
- * within the Gloss web app.
+ * within the Gloss web app, or a full address on Curius.
  *
  * `waiting` is the number of saves not yet sent to Curius. It stays 0 for as
- * long as saving to Curius is switched off.
+ * long as saving to Curius is switched off. `removing` is how many of those are
+ * removals rather than saves.
  */
 export function pauseNotice(pause: {
 	cause: PauseCause;
 	waiting: number;
+	removing?: number;
 }): PauseNotice {
-	const { cause, waiting } = pause;
+	const { cause, waiting, removing = 0 } = pause;
+	if (removing > 0) return removalNotice(cause, removing);
 	const saves = waiting === 1 ? "1 save is" : `${waiting} saves are`;
 	switch (cause) {
 		case "login":

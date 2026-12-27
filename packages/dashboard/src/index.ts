@@ -1,5 +1,10 @@
+export { Face } from "./components/face";
+export { HighlightedText } from "./components/highlighted-text";
 export { Home } from "./components/home";
-export type { HomeHost, HomeSnapshot } from "./types";
+export { SearchField } from "./components/search-field";
+export { SearchResults } from "./components/search-results";
+export type { HomeHost, HomeSnapshot, Person } from "./types";
 export { cn } from "./utils/cn";
-export { clearSnapshot, readSnapshot } from "./utils/snapshot";
 export { formatRelativeTime } from "./utils/relative-time";
+export { setSearchText, useSearchText } from "./utils/search-text";
+export { clearSnapshot, readSnapshot } from "./utils/snapshot";

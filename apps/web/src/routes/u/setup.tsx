@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import z from "zod";
 
 import Loader from "@/components/loader";
+import { LEAD, LoadingRows, Page, TITLE } from "@/components/page";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -90,9 +91,9 @@ function UsernameSetupPage() {
 
 	if (profile === undefined) {
 		return (
-			<div className="flex min-h-[calc(100vh-4rem)] items-center justify-center">
-				<Loader />
-			</div>
+			<Page>
+				<LoadingRows rows={2} />
+			</Page>
 		);
 	}
 
@@ -106,97 +107,82 @@ function UsernameSetupPage() {
 	const showAvailability = isLongEnough && !checkingAvailability;
 
 	return (
-		<div className="flex min-h-[calc(100vh-4rem)] flex-col items-center justify-center px-6 py-16">
-			<div className="relative w-full max-w-sm">
-				<div className="mb-10 text-center">
-					<h1 className="text-lg font-medium tracking-tight text-foreground">
-						Choose your username
-					</h1>
-					<p className="mt-2 text-sm leading-relaxed text-muted-foreground">
-						Friends will find you at gloss.space/u/
-						<span className="font-medium text-foreground">
-							{checkingUsername || "username"}
-						</span>
-					</p>
-				</div>
+		<Page className="max-w-[440px]">
+			<h1 className={TITLE}>Choose your username</h1>
+			<p className={`mt-3 wrap-anywhere ${LEAD}`}>
+				Friends will find you at gloss.space/u/
+				<span className="text-ink">{checkingUsername || "username"}</span>
+			</p>
 
-				<form
-					className="space-y-5"
-					onSubmit={(e) => {
-						e.preventDefault();
-						e.stopPropagation();
-						form.handleSubmit();
-					}}
-				>
-					<form.Field name="username">
-						{(field) => (
-							<div className="space-y-2">
-								<Label
-									className="text-xs font-normal text-muted-foreground"
-									htmlFor={field.name}
-								>
-									Username
-								</Label>
-								<div className="relative">
-									<Input
-										autoComplete="username"
-										className="h-10 rounded-lg text-sm"
-										id={field.name}
-										name={field.name}
-										onBlur={field.handleBlur}
-										onChange={(e) => {
-											field.handleChange(e.target.value);
-											setCheckingUsername(e.target.value);
-										}}
-										placeholder="your_username"
-										value={field.state.value}
-									/>
-									{checkingAvailability && (
-										<div className="absolute top-1/2 right-3 -translate-y-1/2">
-											<Loader className="h-4 w-4" inline />
-										</div>
-									)}
-								</div>
-
-								{showAvailability && (
-									<p
-										className={cn(
-											"text-xs",
-											isAvailable
-												? "text-green-700 dark:text-green-500"
-												: "text-destructive"
-										)}
-									>
-										{isAvailable
-											? "Available"
-											: (availability?.reason ?? "That one isn't available")}
-									</p>
-								)}
-
-								{field.state.meta.errors[0]?.message && (
-									<p className="text-xs text-destructive" role="alert">
-										{field.state.meta.errors[0].message}
-									</p>
+			<form
+				className="mt-7 space-y-5"
+				onSubmit={(e) => {
+					e.preventDefault();
+					e.stopPropagation();
+					form.handleSubmit();
+				}}
+			>
+				<form.Field name="username">
+					{(field) => (
+						<div className="space-y-2">
+							<Label className="g-label" htmlFor={field.name}>
+								Username
+							</Label>
+							<div className="relative">
+								<Input
+									autoComplete="username"
+									autoCapitalize="none"
+									id={field.name}
+									name={field.name}
+									onBlur={field.handleBlur}
+									onChange={(e) => {
+										field.handleChange(e.target.value);
+										setCheckingUsername(e.target.value);
+									}}
+									placeholder="your_username"
+									value={field.state.value}
+								/>
+								{checkingAvailability && (
+									<div className="absolute top-1/2 right-3 -translate-y-1/2">
+										<Loader className="h-4 w-4" inline />
+									</div>
 								)}
 							</div>
-						)}
-					</form.Field>
 
-					<form.Subscribe>
-						{(state) => (
-							<Button
-								className="mt-2 h-10 w-full rounded-lg text-sm"
-								disabled={
-									!state.canSubmit || state.isSubmitting || !isAvailable
-								}
-								type="submit"
-							>
-								{state.isSubmitting ? "Claiming" : "Claim username"}
-							</Button>
-						)}
-					</form.Subscribe>
-				</form>
-			</div>
-		</div>
+							{showAvailability && (
+								<p
+									className={cn(
+										"text-meta",
+										isAvailable ? "text-act" : "text-bad"
+									)}
+								>
+									{isAvailable
+										? "Available"
+										: (availability?.reason ?? "That one isn't available")}
+								</p>
+							)}
+
+							{field.state.meta.errors[0]?.message && (
+								<p className="text-meta text-bad" role="alert">
+									{field.state.meta.errors[0].message}
+								</p>
+							)}
+						</div>
+					)}
+				</form.Field>
+
+				<form.Subscribe>
+					{(state) => (
+						<Button
+							size="lg"
+							disabled={!state.canSubmit || state.isSubmitting || !isAvailable}
+							type="submit"
+						>
+							{state.isSubmitting ? "Claiming" : "Claim username"}
+						</Button>
+					)}
+				</form.Subscribe>
+			</form>
+		</Page>
 	);
 }

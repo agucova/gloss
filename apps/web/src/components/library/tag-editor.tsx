@@ -8,25 +8,51 @@ import { X } from "lucide-react";
 import { useId, useState } from "react";
 import { toast } from "sonner";
 
-import type { BookmarkTag } from "@/components/cards";
+import { errorMessage } from "@/lib/errors";
 
-import { Input } from "@/components/ui/input";
+import type { SavedPage } from "./types";
 
 interface TagEditorProps {
 	bookmarkId: Id<"bookmarks">;
-	tags: BookmarkTag[];
+	tags: SavedPage["tags"];
 	open: boolean;
 	onOpenChange: (open: boolean) => void;
 	anchor: RefObject<HTMLElement | null>;
 }
 
-export function TagEditor({
-	bookmarkId,
-	tags,
+/** Edits one page's tags, saving each change as it's made. */
+export function TagEditor({ bookmarkId, tags, ...popover }: TagEditorProps) {
+	const update = useMutation(api.bookmarks.update);
+	return (
+		<TagPopover
+			{...popover}
+			names={tags.filter((tag) => !tag.isSystem).map(({ name }) => name)}
+			onSave={async (names) => {
+				await update({ id: bookmarkId, tags: names });
+			}}
+			title="Tags"
+		/>
+	);
+}
+
+interface TagPopoverProps extends Pick<
+	TagEditorProps,
+	"open" | "onOpenChange" | "anchor"
+> {
+	title: string;
+	/** Tags already there, which can be removed. */
+	names: string[];
+	onSave: (names: string[]) => Promise<void>;
+}
+
+export function TagPopover({
 	open,
 	onOpenChange,
 	anchor,
-}: TagEditorProps) {
+	title,
+	names,
+	onSave,
+}: TagPopoverProps) {
 	return (
 		<Popover.Root onOpenChange={onOpenChange} open={open}>
 			<Popover.Portal>
@@ -36,11 +62,13 @@ export function TagEditor({
 					className="z-50"
 					sideOffset={6}
 				>
-					<Popover.Popup className="w-72 rounded-lg bg-popover p-3 text-popover-foreground shadow-md ring-1 ring-border outline-none">
-						<Popover.Title className="mb-2 text-sm font-medium">
-							Tags
-						</Popover.Title>
-						<TagForm bookmarkId={bookmarkId} tags={tags} />
+					{/* Safari doesn't focus a button that is clicked, so name it. */}
+					<Popover.Popup
+						className="g-menu w-72 max-w-[calc(100vw-2rem)] p-3 outline-none"
+						finalFocus={anchor}
+					>
+						<Popover.Title className="g-label mb-2">{title}</Popover.Title>
+						<TagForm names={names} onSave={onSave} />
 					</Popover.Popup>
 				</Popover.Positioner>
 			</Popover.Portal>
@@ -48,26 +76,21 @@ export function TagEditor({
 	);
 }
 
-function TagForm({
-	bookmarkId,
-	tags,
-}: Pick<TagEditorProps, "bookmarkId" | "tags">) {
+function TagForm({ names, onSave }: Pick<TagPopoverProps, "names" | "onSave">) {
 	const [draft, setDraft] = useState("");
 	const [saving, setSaving] = useState(false);
 	const suggestionsId = useId();
 	const allTags = useQuery(api.bookmarks.listTags, {});
-	const update = useMutation(api.bookmarks.update);
-
-	const custom = tags.filter((tag) => !tag.isSystem);
-	const names = new Set(custom.map((tag) => tag.name));
 
 	async function save(next: string[]) {
 		setSaving(true);
 		try {
-			await update({ id: bookmarkId, tags: next });
+			await onSave(next);
 			setDraft("");
-		} catch {
-			toast.error("Couldn't save those tags. Please try again.");
+		} catch (error) {
+			toast.error(
+				errorMessage(error, "Couldn't save those tags. Please try again.")
+			);
 		} finally {
 			setSaving(false);
 		}
@@ -77,57 +100,61 @@ function TagForm({
 		const added = draft
 			.split(",")
 			.map((name) => name.trim().toLowerCase())
-			.filter((name) => name && !names.has(name));
+			.filter((name) => name && !names.includes(name));
 		if (added.length === 0) {
 			setDraft("");
 			return;
 		}
-		void save([...names, ...added]);
+		void save([...names, ...new Set(added)]);
 	}
 
 	return (
 		<>
-			{custom.length > 0 && (
-				<ul className="mb-2 flex flex-wrap gap-1.5">
-					{custom.map((tag) => (
-						<li
-							className="flex max-w-full items-center gap-1 rounded-full bg-muted py-0.5 pr-1 pl-2.5 text-xs"
-							key={tag._id}
-						>
-							<span className="truncate">{tag.name}</span>
+			{names.length > 0 && (
+				<ul className="mb-2.5 flex flex-wrap gap-1.5">
+					{names.map((name) => (
+						<li className="g-tag max-w-full pr-1" key={name}>
+							<span className="truncate">{name}</span>
 							<button
-								aria-label={`Remove tag ${tag.name}`}
-								className="rounded-full p-1 text-muted-foreground hover:text-foreground"
+								aria-label={`Remove tag ${name}`}
+								className="grid size-6 cursor-pointer place-items-center rounded-md text-soft hover:text-ink"
 								disabled={saving}
-								onClick={() =>
-									void save([...names].filter((name) => name !== tag.name))
-								}
+								onClick={() => void save(names.filter((n) => n !== name))}
 								type="button"
 							>
-								<X className="h-3 w-3" />
+								<X aria-hidden="true" className="size-3.5" />
 							</button>
 						</li>
 					))}
 				</ul>
 			)}
 			<form
+				className="flex gap-2"
 				onSubmit={(event) => {
 					event.preventDefault();
 					add();
 				}}
 			>
-				<Input
+				<input
 					aria-label="Add a tag"
-					className="h-9 text-sm"
-					disabled={saving}
+					autoComplete="off"
+					className="g-field min-w-0"
 					list={suggestionsId}
 					onChange={(event) => setDraft(event.target.value)}
-					placeholder="Add a tag and press Enter"
+					placeholder="Add a tag"
+					readOnly={saving}
 					value={draft}
 				/>
+				<button
+					className="g-button"
+					disabled={saving || !draft.trim()}
+					type="submit"
+				>
+					Add
+				</button>
 				<datalist id={suggestionsId}>
 					{allTags
-						?.filter((tag) => !tag.isSystem && !names.has(tag.name))
+						?.filter((tag) => !tag.isSystem && !names.includes(tag.name))
 						.map((tag) => (
 							<option key={tag._id} value={tag.name}>
 								{tag.name}

@@ -7,6 +7,8 @@ import { useEffect, useState } from "react";
 import type { StoreId } from "@/lib/stores";
 
 import { PaperShell } from "@/components/landing/paper-shell";
+import { LEAD, TEXT_LINK, TITLE } from "@/components/page";
+import { buttonVariants } from "@/components/ui/button";
 import { REPO_URL } from "@/lib/contact";
 import { pingExtension } from "@/lib/extension-bridge";
 import { detectStore, STORES } from "@/lib/stores";
@@ -50,12 +52,12 @@ function InstallRoute() {
 
 	return (
 		<PaperShell>
-			<div className="flex flex-col gap-14">
-				<header className="flex flex-col items-start gap-5">
-					<h1 className="font-display text-[clamp(2.25rem,5vw,3.5rem)] leading-[1.08] tracking-[-0.015em]">
-						{isInstalled ? "Gloss is installed." : "Add Gloss to your browser."}
+			<div className="space-y-13">
+				<header>
+					<h1 className={TITLE}>
+						{isInstalled ? "Gloss is installed" : "Add Gloss to your browser"}
 					</h1>
-					<p className="max-w-[52ch] text-base leading-relaxed text-landing-ink-muted">
+					<p className={`mt-3 max-w-[52ch] ${LEAD}`}>
 						{isInstalled
 							? "Open something worth reading and select a sentence to mark it."
 							: store
@@ -66,14 +68,22 @@ function InstallRoute() {
 					</p>
 					{isInstalled ? (
 						<PrimaryLink>
-							<Link to={isAuthenticated ? "/" : "/login"}>
+							<Link
+								className={buttonVariants({ size: "lg" })}
+								to={isAuthenticated ? "/" : "/login"}
+							>
 								{isAuthenticated ? "Go to your homepage" : "Sign in"}
 							</Link>
 						</PrimaryLink>
 					) : (
 						store?.url && (
 							<PrimaryLink>
-								<a href={store.url} rel="noopener noreferrer" target="_blank">
+								<a
+									className={buttonVariants({ size: "lg" })}
+									href={store.url}
+									rel="noopener noreferrer"
+									target="_blank"
+								>
 									Add to {detected && BROWSER[detected]}
 								</a>
 							</PrimaryLink>
@@ -82,10 +92,13 @@ function InstallRoute() {
 				</header>
 
 				<section aria-labelledby="stores">
-					<h2 className="font-display text-2xl" id="stores">
+					<h2
+						className="font-display text-[1.375rem] leading-[1.28] font-medium"
+						id="stores"
+					>
 						Browsers
 					</h2>
-					<ul className="mt-4 divide-y divide-landing-rule border-y border-landing-rule text-[15px]">
+					<ul className="mt-3 divide-y divide-rule border-y border-rule text-body">
 						{Object.values(STORES).map(({ name, url }) => (
 							<li
 								className="flex items-center justify-between gap-4 py-3.5"
@@ -94,7 +107,7 @@ function InstallRoute() {
 								<span>{name}</span>
 								{url ? (
 									<a
-										className="underline underline-offset-4"
+										className={TEXT_LINK}
 										href={url}
 										rel="noopener noreferrer"
 										target="_blank"
@@ -102,7 +115,7 @@ function InstallRoute() {
 										Install
 									</a>
 								) : (
-									<span className="text-landing-ink-muted">Coming soon</span>
+									<span className="text-soft">Coming soon</span>
 								)}
 							</li>
 						))}
@@ -110,13 +123,16 @@ function InstallRoute() {
 				</section>
 
 				<section aria-labelledby="unpacked">
-					<h2 className="font-display text-2xl" id="unpacked">
+					<h2
+						className="font-display text-[1.375rem] leading-[1.28] font-medium"
+						id="unpacked"
+					>
 						Load it yourself
 					</h2>
-					<p className="mt-3 max-w-[58ch] text-[15px] leading-relaxed text-landing-ink-muted">
+					<p className="mt-2 max-w-[58ch] text-body">
 						Gloss is{" "}
 						<a
-							className="text-landing-ink underline underline-offset-4"
+							className={TEXT_LINK}
 							href={REPO_URL}
 							rel="noopener noreferrer"
 							target="_blank"
@@ -125,7 +141,7 @@ function InstallRoute() {
 						</a>
 						. Building it needs Git and{" "}
 						<a
-							className="text-landing-ink underline underline-offset-4"
+							className={TEXT_LINK}
 							href="https://bun.sh"
 							rel="noopener noreferrer"
 							target="_blank"
@@ -175,11 +191,7 @@ function InstallRoute() {
 }
 
 function PrimaryLink({ children }: { children: ReactNode }) {
-	return (
-		<div className="[&>a]:inline-flex [&>a]:bg-highlight-own [&>a]:px-5 [&>a]:py-3.5 [&>a]:text-[15px] [&>a]:font-medium [&>a]:text-[#2b2724] [&>a]:transition-opacity [&>a]:hover:opacity-90">
-			{children}
-		</div>
-	);
+	return <div className="mt-7">{children}</div>;
 }
 
 function Steps({
@@ -192,23 +204,16 @@ function Steps({
 	children: ReactNode;
 }) {
 	return (
-		<details
-			className="mt-6 border-t border-landing-rule pt-4"
-			open={defaultOpen}
-		>
-			<summary className="cursor-pointer text-[15px] font-medium">
-				{title}
-			</summary>
-			<ol className="mt-4 flex list-decimal flex-col gap-4 pl-5 text-[15px] leading-relaxed text-landing-ink-muted">
-				{children}
-			</ol>
+		<details className="mt-6 border-t border-rule pt-4" open={defaultOpen}>
+			<summary className="g-label cursor-pointer">{title}</summary>
+			<ol className="mt-3 list-decimal space-y-4 pl-5 text-body">{children}</ol>
 		</details>
 	);
 }
 
 function Code({ children }: { children: string }) {
 	return (
-		<code className="bg-landing-surface-2 px-1.5 py-0.5 font-mono text-[0.88em] break-all text-landing-ink">
+		<code className="rounded-sm bg-wash px-1.5 py-0.5 font-mono text-[0.88em] break-all text-ink">
 			{children}
 		</code>
 	);
@@ -216,7 +221,7 @@ function Code({ children }: { children: string }) {
 
 function Command({ children }: { children: string }) {
 	return (
-		<pre className="mt-2 overflow-x-auto bg-landing-surface-2 px-4 py-3 font-mono text-[13px] leading-relaxed text-landing-ink">
+		<pre className="mt-2 overflow-x-auto rounded-lg bg-wash px-4 py-3 font-mono text-[13px] leading-relaxed text-ink">
 			<code>{children}</code>
 		</pre>
 	);

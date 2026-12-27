@@ -159,7 +159,11 @@ function assertDevDeployment() {
  * rules and rate limit, which would get in the way of parallel test runs.
  */
 export const setE2eUsername = internalMutation({
-	args: { email: v.string(), username: v.optional(v.string()) },
+	args: {
+		email: v.string(),
+		username: v.optional(v.string()),
+		image: v.optional(v.string()),
+	},
 	handler: async (ctx, args) => {
 		assertDevDeployment();
 		const user = await ctx.db
@@ -167,6 +171,7 @@ export const setE2eUsername = internalMutation({
 			.withIndex("by_email", (q) => q.eq("email", args.email))
 			.first();
 		if (!user) throw new Error(`No user with email ${args.email}`);
+		if (args.image) await ctx.db.patch(user._id, { image: args.image });
 		const { username } = args;
 		if (!username) return { userId: user._id };
 		const holder = await ctx.db

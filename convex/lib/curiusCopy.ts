@@ -12,6 +12,8 @@ export function withoutCurius<T extends Item>(item: T) {
 		...withoutIds(item),
 		importSource: undefined,
 		importedAt: undefined,
+		importedTags: undefined,
+		held: undefined,
 		externalId: undefined,
 	};
 }
@@ -58,10 +60,9 @@ export function sharedCuriusId(
 
 export interface CuriusCopy {
 	state: "none" | "waiting" | "sent";
-	/**
-	 * Whether Gloss made the copy and can remove it. Always false for
-	 * bookmarks, which Gloss has no way of removing from Curius.
-	 */
+	/** Set once its removal was asked for. Until that is done, it is public. */
+	removing?: true;
+	/** Whether Gloss made the copy, and so can remove it. */
 	createdByGloss: boolean;
 }
 
@@ -83,9 +84,26 @@ export async function presentItem<T extends Item>(
 	if (!isOwner) return withoutCurius(item);
 	return {
 		...withoutIds(item),
-		toCurius: item.toCurius ?? false,
+		toCurius: wantsCopy(item),
 		curius: await describeCopy(ctx, item),
 	};
+}
+
+/** Whether the user asked for a copy, even if the page is still on hold. */
+const wantsCopy = (item: Item): boolean =>
+	(item.toCurius || ("held" in item && item.held?.toCurius)) ?? false;
+
+async function isPageThere(
+	ctx: QueryCtx | MutationCtx,
+	{ userId, urlHash }: Item
+): Promise<boolean> {
+	const page = await ctx.db
+		.query("curiusPages")
+		.withIndex("by_userId_urlHash", (q) =>
+			q.eq("userId", userId).eq("urlHash", urlHash)
+		)
+		.first();
+	return page !== null;
 }
 
 async function describeCopy(
@@ -93,21 +111,32 @@ async function describeCopy(
 	item: Item
 ): Promise<CuriusCopy> {
 	const isHighlight = "selector" in item;
-	if (item.curiusOrigin) {
-		return {
-			state: "sent",
-			createdByGloss: isHighlight && item.curiusOrigin === "gloss",
-		};
+	// A highlight takes its page along, whatever audience the page has here.
+	const isThere =
+		item.curiusOrigin !== undefined ||
+		(!isHighlight && (await isPageThere(ctx, item)));
+	if (!isThere && !wantsCopy(item)) {
+		return { state: "none", createdByGloss: false };
 	}
-	if (!item.toCurius) return { state: "none", createdByGloss: false };
-	const job = isHighlight
+	const jobs = isHighlight
 		? await ctx.db
 				.query("curiusOutbox")
 				.withIndex("by_highlightId", (q) => q.eq("highlightId", item._id))
-				.first()
+				.collect()
 		: await ctx.db
 				.query("curiusOutbox")
 				.withIndex("by_bookmarkId", (q) => q.eq("bookmarkId", item._id))
-				.first();
-	return { state: job ? "waiting" : "none", createdByGloss: false };
+				.collect();
+	if (isThere) {
+		return {
+			state: "sent",
+			createdByGloss: item.curiusOrigin !== "curius",
+			...(jobs.some((job) => job.kind.startsWith("delete")) && {
+				removing: true as const,
+			}),
+		};
+	}
+	const isOnHold = "held" in item && item.held !== undefined;
+	const state = jobs.length > 0 || isOnHold ? "waiting" : "none";
+	return { state, createdByGloss: false };
 }

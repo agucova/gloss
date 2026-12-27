@@ -21,16 +21,19 @@ import {
 	type MessageResponse,
 	type PageHighlight,
 	sendMessage,
+	type UserSettings,
 } from "../utils/messages";
 import { normalizeUrl } from "../utils/url";
 import {
+	afterDeleting,
 	type Audience,
-	canRemoveCopy,
 	type CuriusCopy,
-	sendsByDefault,
+	defaultAudience,
+	sendsToCurius,
 	type Visibility,
 } from "./audience";
-import { friendStyle } from "./highlight-style";
+import { savedTime } from "./format";
+import { randomId } from "./random-id";
 import {
 	comments,
 	currentUserId,
@@ -52,7 +55,10 @@ import {
 /** What the UI knows about a highlight beyond where it is. */
 export interface HighlightDetails {
 	userId: string | null;
+	/** Decides the person's color. See `personKey`. */
+	personId: string;
 	userName: string;
+	userImage?: string | null;
 	text: string;
 	createdAt?: number;
 	visibility?: Visibility;
@@ -71,6 +77,8 @@ interface UnsavedHighlight {
 	clientId: string;
 	url: string;
 	page: PageSelection;
+	/** What the reader was shown. Null if signed out, when there is no saying. */
+	audience: Audience | null;
 }
 
 type Failure = { error: string; code: ErrorCode };
@@ -85,6 +93,11 @@ const REFRESH_AFTER_MS = 60_000;
 const LOAD_RETRY_DELAYS_MS = [2000, 10_000, 30_000];
 const NOTES_VISIBLE_KEY = "glossAnnotationsToggled";
 const LOCAL_PREFIX = "local:";
+
+/** Where Gloss sends nothing about a page unless the reader acts. */
+export function isPrivateWindow(): boolean {
+	return browser.extension.inIncognitoContext;
+}
 
 /** Send a message, turning every way it can fail into a `Failure`. */
 async function request<T extends Message>(
@@ -137,12 +150,16 @@ function toHighlight(server: ServerHighlight): Highlight {
 	return {
 		id: server._id,
 		selector: server.selector as Highlight["selector"],
-		style: isOwn ? "own" : friendStyle(userName),
+		// `arrangePeople` gives friends their color and line.
+		style: isOwn ? "own" : "friend-more",
+		emphasisSuffix: isOwn ? "own" : undefined,
 		metadata: toMetadata({
 			userId: server.userId,
+			personId: server.userId,
 			userName,
+			userImage: server.user?.image,
 			text: server.text,
-			createdAt: server._creationTime,
+			createdAt: savedTime(server),
 			visibility: server.visibility as Visibility,
 			serverId: server._id,
 			externalId: server.externalId,
@@ -163,9 +180,10 @@ function fromCurius(bridged: BridgeHighlight): Highlight {
 	return {
 		id: bridgeId(bridged.externalId),
 		selector: bridged.selector as Highlight["selector"],
-		style: friendStyle(bridged.user.name),
+		style: "friend-more",
 		metadata: toMetadata({
 			userId: null,
+			personId: `curius:${bridged.user.curiusUserId}`,
 			userName: bridged.user.name,
 			text: bridged.text,
 			externalId: bridged.externalId,
@@ -196,6 +214,8 @@ export class PageSession {
 		string,
 		{ note: string; clientId: string }
 	>();
+	/** Counts changes to each highlight, as answers can arrive out of order. */
+	private readonly changes = new Map<string, number>();
 	/** Identifies the current load; answers to older ones are ignored. */
 	private generation = 0;
 	private loadedAt = 0;
@@ -257,6 +277,19 @@ export class PageSession {
 		if (currentUserId()) await this.retryUnsaved();
 	}
 
+	/** Changed on the web or elsewhere, or gone because of a sign-out. */
+	async settingsChanged(next: UserSettings | null): Promise<void> {
+		const previous = userSettings();
+		setUserSettings(next);
+		if (!this.active || !previous || !next) return;
+		if (
+			previous.highlightDisplayFilter !== next.highlightDisplayFilter ||
+			previous.commentDisplayMode !== next.commentDisplayMode
+		) {
+			await this.load();
+		}
+	}
+
 	/** The reader came back to this tab. */
 	async revisit(): Promise<void> {
 		if (this.active && Date.now() - this.loadedAt > REFRESH_AFTER_MS) {
@@ -290,6 +323,13 @@ export class PageSession {
 		const generation = ++this.generation;
 		const url = location.href;
 		this.showUnsaved();
+		if (isPrivateWindow()) {
+			// Looking a page up would tell the server about it. What was made here
+			// stays, since not having looked says nothing about it.
+			await this.restoreNotesVisible(generation);
+			if (generation === this.generation) this.onLoaded();
+			return;
+		}
 
 		// Curius is slower and optional, so it never holds up our own.
 		void this.loadCurius(url, generation);
@@ -379,10 +419,19 @@ export class PageSession {
 	 * Highlight a selection. It appears at once; if saving fails it stays on
 	 * the page, marked as unsaved, until the reader retries or discards it.
 	 */
-	async create(page: PageSelection, options: { note: boolean }): Promise<void> {
-		const clientId = crypto.randomUUID();
+	async create(
+		page: PageSelection,
+		options: { note: boolean; audience: Audience | null }
+	): Promise<void> {
+		const clientId = randomId();
 		const id = LOCAL_PREFIX + clientId;
-		this.unsaved.set(id, { id, clientId, url: location.href, page });
+		this.unsaved.set(id, {
+			id,
+			clientId,
+			url: location.href,
+			page,
+			audience: options.audience,
+		});
 		this.showUnsaved();
 		if (options.note) {
 			setPanel({ highlightId: id, line: 0, focusInput: true });
@@ -399,9 +448,11 @@ export class PageSession {
 				.map(({ id, page }) => ({
 					id,
 					selector: page.selector,
-					style: "pending",
+					style: "saving",
+					emphasisSuffix: "own",
 					metadata: toMetadata({
 						userId: currentUserId(),
+						personId: currentUserId() ?? "you",
 						userName: "You",
 						text: page.text,
 						copy: {},
@@ -418,14 +469,17 @@ export class PageSession {
 			return;
 		}
 		this.saving.add(id);
+		const audience =
+			item.audience ?? defaultAudience(userSettings(), isPrivateWindow());
 		const response = await request({
 			type: "CREATE_HIGHLIGHT",
 			clientId: item.clientId,
 			url: item.url,
 			selector: item.page.selector,
 			text: item.page.text,
-			// The server applies the person's usual audience in Gloss.
-			toCurius: sendsByDefault(userSettings()),
+			visibility: audience.visibility,
+			// Sending can have been turned off since, but never the reverse.
+			toCurius: audience.toCurius && sendsToCurius(userSettings()),
 		});
 		this.saving.delete(id);
 		if (failed(response)) {
@@ -465,6 +519,7 @@ export class PageSession {
 		setUserSettings({ ...settings, firstSendShown: true });
 		void request({ type: "CURIUS_MARK_FIRST_SEND_SHOWN" });
 		setToast({
+			durationMs: 9000,
 			message: "Saved. It's going to your Curius too, where anyone can see it.",
 			actions: [
 				{
@@ -523,6 +578,7 @@ export class PageSession {
 	}
 
 	private reportUnsaved(code: ErrorCode): void {
+		for (const id of this.unsaved.keys()) this.manager.setStyle(id, "pending");
 		const count = this.unsaved.size;
 		const what = count === 1 ? "this highlight" : `${count} highlights`;
 		const discard = { label: "Discard", run: () => this.discardUnsaved() };
@@ -556,8 +612,7 @@ export class PageSession {
 		this.manager.remove(id);
 
 		const { serverId, copy } = detailsOf(highlight);
-		const staysOnCurius =
-			copy.curius?.state === "sent" && !canRemoveCopy(copy, userSettings());
+		const outcome = afterDeleting(copy, userSettings());
 		if (!serverId) {
 			this.unsaved.delete(id);
 			drafts.delete(id);
@@ -567,12 +622,8 @@ export class PageSession {
 		const response = await request({ type: "DELETE_HIGHLIGHT", id: serverId });
 		if (!failed(response)) {
 			drafts.delete(id);
-			if (staysOnCurius) {
-				setToast({
-					message: "Deleted from Gloss. It's still on Curius.",
-					actions: [],
-				});
-			}
+			if (outcome) setToast({ message: outcome, actions: [] });
+			this.offerPageRemoval(response.leftOnCurius);
 			return;
 		}
 		this.manager.load([highlight]);
@@ -581,12 +632,20 @@ export class PageSession {
 		);
 	}
 
+	/** @returns whether this is still the latest change, once it is answered */
+	private startChange(id: string): () => boolean {
+		const change = (this.changes.get(id) ?? 0) + 1;
+		this.changes.set(id, change);
+		return () => this.changes.get(id) === change;
+	}
+
 	async setAudience(id: string, audience: Audience): Promise<void> {
 		const highlight = this.find(id);
 		if (!highlight) return;
 		const { serverId, copy } = detailsOf(highlight);
 		if (!serverId) return;
 		const { visibility, toCurius } = audience;
+		const isLatest = this.startChange(id);
 		this.manager.update(id, {
 			...highlight,
 			metadata: {
@@ -604,6 +663,7 @@ export class PageSession {
 				...((toCurius || copy.toCurius) && { toCurius }),
 			},
 		});
+		if (!isLatest()) return;
 		if (failed(response)) {
 			this.manager.update(id, highlight);
 			this.reportFailure("change who can see this", response.code, () =>
@@ -617,6 +677,7 @@ export class PageSession {
 
 	/** Delete the copy on Curius and keep the highlight in Gloss. */
 	async removeCuriusCopy(id: Id<"highlights">): Promise<void> {
+		this.startChange(id);
 		const response = await request({
 			type: "CURIUS_REMOVE_COPY",
 			item: { highlightId: id },
@@ -631,9 +692,52 @@ export class PageSession {
 		if (highlight) {
 			this.manager.update(id, {
 				...highlight,
-				metadata: { ...highlight.metadata, copy: {} },
+				metadata: {
+					...highlight.metadata,
+					copy: {
+						toCurius: false,
+						// Public until Curius has been asked, which happens later.
+						curius: { state: "sent", createdByGloss: true, removing: true },
+					} satisfies CuriusCopy,
+				},
 			});
 		}
+		this.offerPageRemoval(response.leftOnCurius);
+	}
+
+	/**
+	 * Curius saves a page along with its highlights, so removing the last of
+	 * them leaves the page there on its own.
+	 */
+	private offerPageRemoval(page: { urlHash: string } | null | undefined): void {
+		if (!page) return;
+		setToast({
+			message: "Its page is still on Curius.",
+			actions: [
+				{
+					label: "Remove it there",
+					run: () => {
+						setToast(null);
+						void this.removeCuriusPage(page.urlHash);
+					},
+				},
+			],
+		});
+	}
+
+	private async removeCuriusPage(urlHash: string): Promise<void> {
+		const response = await request({
+			type: "CURIUS_REMOVE_COPY",
+			item: { urlHash },
+		});
+		if (failed(response)) {
+			this.reportFailure("remove the page from Curius", response.code, () =>
+				this.removeCuriusPage(urlHash)
+			);
+			return;
+		}
+		// Not "Removed": Curius is asked later, and may have reason to keep it.
+		setToast({ message: "Removing it from Curius.", actions: [] });
 	}
 
 	/** @returns what went wrong, or null once the note is saved */
@@ -646,8 +750,7 @@ export class PageSession {
 		// The server ignores edits on a repeat, so an edited note is a new one.
 		const note = `${parentId ?? ""} ${content}`;
 		const previous = this.noteAttempts.get(id);
-		const clientId =
-			previous?.note === note ? previous.clientId : crypto.randomUUID();
+		const clientId = previous?.note === note ? previous.clientId : randomId();
 		this.noteAttempts.set(id, { note, clientId });
 		const response = await request({
 			type: "CREATE_COMMENT",
@@ -664,7 +767,7 @@ export class PageSession {
 				this.noteAttempts.delete(id);
 				return "This was sent, then deleted. Send again to add it back.";
 			}
-			return "Couldn't send. Try again.";
+			return "Not sent. Try again.";
 		}
 		this.noteAttempts.delete(id);
 		// Without the rest, this one note would look like the whole thread.
@@ -682,7 +785,7 @@ export class PageSession {
 	async deleteNote(id: string, noteId: Id<"comments">): Promise<void> {
 		const response = await request({ type: "DELETE_COMMENT", id: noteId });
 		if (failed(response)) {
-			this.reportFailure("delete this note", response.code, () =>
+			this.reportFailure("delete this comment", response.code, () =>
 				this.deleteNote(id, noteId)
 			);
 			return;
@@ -700,10 +803,24 @@ export class PageSession {
 		if (!failed(response)) {
 			updateComments(id, () => response.comments);
 		} else if (comments().get(id) === null) {
-			this.reportFailure("load the notes", response.code, () =>
+			this.reportFailure("load the comments", response.code, () =>
 				this.refreshNotes(id)
 			);
 		}
+	}
+
+	/**
+	 * Find out whether Curius can be reached, which changes at any time. An old
+	 * answer is dropped, so that nothing is promised because of it.
+	 */
+	async checkCurius(): Promise<void> {
+		const response = await request({ type: "SYNC_USER_SETTINGS" });
+		if (!failed(response) && response.fresh) {
+			setUserSettings(response.settings);
+			return;
+		}
+		const known = userSettings();
+		if (known) setUserSettings({ ...known, curiusSync: undefined });
 	}
 
 	async searchFriends(query: string): Promise<Friend[]> {

@@ -11,10 +11,12 @@ import {
 } from "../background/convex";
 import * as curius from "../background/curius";
 import * as library from "../background/library";
+import { answerInPrivate, keepToOwner } from "../background/private-window";
 import { getSettings, syncSettings, updateTheme } from "../background/settings";
 import { setToolbarIcon, watchColorScheme } from "../background/toolbar-icon";
 import { WEB_URL } from "../utils/env";
 import { isAllowedSender } from "../utils/message-policy";
+import { openInOrdinaryWindow } from "../utils/ordinary-window";
 
 /** Messages that need no answer and no account. */
 type Notice =
@@ -25,6 +27,7 @@ type Notice =
 interface SenderTab {
 	id?: number;
 	title?: string;
+	incognito?: boolean;
 }
 
 export default defineBackground(() => {
@@ -41,7 +44,9 @@ export default defineBackground(() => {
 			}
 			if (message.type === "OPEN_TAB") {
 				if (/^https?:\/\//i.test(message.url)) {
-					void browser.tabs.create({ url: message.url });
+					// Only for signing in, which has to happen in an ordinary window.
+					if (sender.tab?.incognito) void openInOrdinaryWindow(message.url);
+					else void browser.tabs.create({ url: message.url });
 				}
 				return;
 			}
@@ -72,6 +77,12 @@ async function answer(
 	senderTab: SenderTab | undefined
 ): Promise<unknown> {
 	try {
+		if (senderTab?.incognito) {
+			return (
+				answerInPrivate(message) ??
+				(await handleMessage(keepToOwner(message), senderTab))
+			);
+		}
 		return await handleMessage(message, senderTab);
 	} catch (error) {
 		return toErrorResponse("do that", error);
@@ -177,7 +188,7 @@ async function handleMessage(
 			return await library.loadCuriusHighlights(message.url);
 		case "CURIUS_GET_STATUS":
 			// Only the popup asks, as it opens. The homepage refreshes by itself.
-			void library.refreshCuriusFriends();
+			if (!message.fromPrivateWindow) void library.refreshCuriusFriends();
 			return await library.getCuriusStatus();
 		case "CURIUS_SEEN":
 			return { seen: await curius.wasSeen() };

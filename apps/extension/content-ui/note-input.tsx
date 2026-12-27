@@ -2,7 +2,7 @@
  * Where notes are written, with @-mention completion.
  */
 
-import { createSignal, For, onMount, Show } from "solid-js";
+import { createEffect, createSignal, For, onMount, Show } from "solid-js";
 
 import type { Id } from "../../../convex/_generated/dataModel";
 import type { Friend } from "../utils/messages";
@@ -12,6 +12,9 @@ import { CloseIcon } from "./icons";
 import { type Draft, drafts } from "./store";
 
 const MAX_INPUT_HEIGHT = 140;
+const SEND_KEYS = navigator.platform.startsWith("Mac")
+	? "\u2318 Return"
+	: "Ctrl Enter";
 
 export function NoteInput(props: {
 	highlightId: string;
@@ -27,6 +30,8 @@ export function NoteInput(props: {
 	// oxlint-disable-next-line no-unassigned-vars -- assigned by ref={input}
 	let input!: HTMLTextAreaElement;
 	const [sending, setSending] = createSignal(false);
+	/** Send was pressed before there was a highlight to comment on. */
+	const [queued, setQueued] = createSignal(false);
 	const [error, setError] = createSignal<string | null>(null);
 	const [friends, setFriends] = createSignal<Friend[]>([]);
 	const [selected, setSelected] = createSignal(0);
@@ -93,7 +98,12 @@ export function NoteInput(props: {
 
 	const send = async () => {
 		const content = input.value.trim();
-		if (!content || sending() || props.waiting) return;
+		if (!content || sending()) return;
+		if (props.waiting) {
+			setQueued(true);
+			return;
+		}
+		setQueued(false);
 		setSending(true);
 		setError(null);
 		const problem = await props.onSend(
@@ -110,6 +120,10 @@ export function NoteInput(props: {
 		}
 		input.focus();
 	};
+
+	createEffect(() => {
+		if (queued() && !props.waiting) void send();
+	});
 
 	const onKeyDown = (event: KeyboardEvent) => {
 		// Enter also confirms a composed character in many languages.
@@ -134,13 +148,13 @@ export function NoteInput(props: {
 				return;
 			}
 		}
-		if (event.key === "Enter" && !event.shiftKey) {
+		if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
 			event.preventDefault();
 			void send();
 		}
 	};
 
-	const label = () => (props.replyingTo ? "Write a reply" : "Write a note");
+	const label = () => (props.replyingTo ? "Write a reply" : "Write a comment");
 
 	return (
 		<div class="gloss-input-area">
@@ -150,7 +164,7 @@ export function NoteInput(props: {
 						<span>Replying to {name()}</span>
 						<button
 							type="button"
-							class="gloss-icon-button"
+							class="g-icon-button gloss-small"
 							aria-label="Cancel reply"
 							on:click={() => props.onCancelReply()}
 						>
@@ -161,7 +175,7 @@ export function NoteInput(props: {
 			</Show>
 			<Show when={friends().length > 0}>
 				{/* oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- completes a textarea, which <datalist> cannot */}
-				<div class="gloss-mentions" id="gloss-mentions" role="listbox">
+				<div class="g-menu gloss-mentions" id="gloss-mentions" role="listbox">
 					<For each={friends()}>
 						{(friend, i) => (
 							// The input keeps focus and points here by id.
@@ -172,7 +186,7 @@ export function NoteInput(props: {
 								role="option"
 								tabIndex={-1}
 								aria-selected={i() === selected()}
-								class="gloss-mention-option"
+								class="g-menu-item"
 								on:mousedown={(event) => event.preventDefault()}
 								on:click={() => pick(friend)}
 							>
@@ -186,6 +200,7 @@ export function NoteInput(props: {
 				</div>
 			</Show>
 			<textarea
+				class="g-field"
 				ref={input}
 				rows="1"
 				aria-label={label()}
@@ -198,6 +213,8 @@ export function NoteInput(props: {
 				on:keydown={onKeyDown}
 				on:input={() => {
 					setError(null);
+					// Still writing after all.
+					setQueued(false);
 					sync();
 					void updateMentions();
 				}}
@@ -209,11 +226,12 @@ export function NoteInput(props: {
 				</span>
 				<button
 					type="button"
-					class="gloss-text-button"
-					disabled={empty() || sending() || props.waiting}
+					class="g-button g-button-main g-button-small"
+					title={SEND_KEYS}
+					disabled={empty() || sending() || queued()}
 					on:click={() => void send()}
 				>
-					{sending() ? "Sending\u2026" : "Send"}
+					{sending() || queued() ? "Sending\u2026" : "Send"}
 				</button>
 			</div>
 		</div>

@@ -170,6 +170,7 @@ export const exchangeForApiKey = internalMutation({
 		if (row.expiresAt < Date.now()) throw new Error("expired_request");
 		if (!row.authCode || !row.userId) throw new Error("not_approved");
 		if (row.authCode !== args.authCode) throw new Error("invalid_code");
+		if ((await ctx.db.get(row.userId))?.banned) throw new Error("not_approved");
 
 		const derived = await sha256Base64Url(args.codeVerifier);
 		if (derived !== row.codeChallenge) throw new Error("invalid_verifier");

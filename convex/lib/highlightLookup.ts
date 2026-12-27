@@ -1,8 +1,9 @@
-import type { Query } from "convex/server";
+import type { FilterBuilder, Query } from "convex/server";
 
 import type { DataModel, Doc, Id } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
 
+import { type Banned, loadBanned } from "./banned";
 import { getFriendIds } from "./friends";
 import { bucketEnd, hashPage } from "./url";
 
@@ -24,8 +25,13 @@ interface Reads {
 	own: (viewer: Id<"users">) => Promise<Highlight[]>;
 	/** Everything an author shares with friends. */
 	shared: (author: Id<"users">) => Promise<Highlight[]>;
-	public: () => Promise<Highlight[]>;
+	/** Everyone's public ones, but for these people's. */
+	public: (banned: Banned) => Promise<Highlight[]>;
 }
+
+/** Left out in the query itself, so they can't use up its limit. */
+const notBy = (q: FilterBuilder<DataModel["highlights"]>, banned: Banned) =>
+	q.and(...[...banned].map((id) => q.neq(q.field("userId"), id)));
 
 /**
  * What a viewer may see and wants to: their own first, then their friends',
@@ -37,7 +43,7 @@ async function findVisible(
 	viewerId: Viewer,
 	reads: Reads
 ): Promise<Highlight[]> {
-	if (!viewerId) return reads.public();
+	if (!viewerId) return reads.public(await loadBanned(ctx));
 	const viewer = await ctx.db.get(viewerId);
 	const displayFilter = viewer?.highlightDisplayFilter ?? "friends";
 
@@ -48,7 +54,8 @@ async function findVisible(
 	}
 	if (displayFilter === "anyone") {
 		const seen = new Set(found.map((h) => h._id));
-		found.push(...(await reads.public()).filter((h) => !seen.has(h._id)));
+		const others = await reads.public(await loadBanned(ctx));
+		found.push(...others.filter((h) => !seen.has(h._id)));
 	}
 	return found;
 }
@@ -71,12 +78,13 @@ export async function findOnPage(
 		own: byUser,
 		shared: async (author) =>
 			(await byUser(author)).filter((h) => h.visibility !== "private"),
-		public: () =>
+		public: (banned) =>
 			ctx.db
 				.query("highlights")
 				.withIndex("by_urlHash_visibility", (q) =>
 					q.eq("urlHash", urlHash).eq("visibility", "public")
 				)
+				.filter((q) => notBy(q, banned))
 				.order("desc")
 				.take(MAX_PUBLIC_PER_PAGE),
 	});
@@ -113,7 +121,7 @@ export async function findInBucket(
 				byUser(author).filter((q) => q.neq(q.field("visibility"), "private")),
 				MAX_PER_FRIEND
 			),
-		public: () =>
+		public: (banned) =>
 			upTo(
 				ctx.db
 					.query("highlights")
@@ -122,7 +130,8 @@ export async function findInBucket(
 							.eq("visibility", "public")
 							.gte("urlHash", prefix)
 							.lt("urlHash", bucketEnd(prefix))
-					),
+					)
+					.filter((q) => notBy(q, banned)),
 				MAX_PER_BUCKET
 			),
 	});

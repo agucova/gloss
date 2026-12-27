@@ -18,6 +18,7 @@ const THEMES: Array<{ value: Theme; label: string }> = [
 export function Settings(props: {
 	user: string | null;
 	currentDomain: string | null;
+	fromPrivateWindow: boolean;
 }) {
 	const [signingOut, setSigningOut] = createSignal(false);
 
@@ -31,7 +32,7 @@ export function Settings(props: {
 		<div class="flex flex-col gap-5 px-4 pt-1 pb-4">
 			<ThemePicker />
 			<Show when={props.user}>
-				<CuriusSection />
+				<CuriusSection fromPrivateWindow={props.fromPrivateWindow} />
 			</Show>
 			<DisabledSites except={props.currentDomain} />
 			<Show when={props.user}>
@@ -59,7 +60,7 @@ function ThemePicker() {
 
 	return (
 		<fieldset>
-			<legend class="text-xs font-medium text-muted-foreground">Theme</legend>
+			<legend class="g-label">Theme</legend>
 			<div class="mt-2 grid grid-cols-3 gap-1 rounded-lg bg-secondary p-1">
 				<For each={THEMES}>
 					{({ value, label }) => (

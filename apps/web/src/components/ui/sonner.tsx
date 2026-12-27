@@ -26,10 +26,10 @@ const Toaster = ({ ...props }: ToasterProps) => {
 			}}
 			style={
 				{
-					"--normal-bg": "var(--popover)",
-					"--normal-text": "var(--popover-foreground)",
-					"--normal-border": "var(--border)",
-					"--border-radius": "var(--radius)",
+					"--normal-bg": "var(--lift)",
+					"--normal-text": "var(--ink)",
+					"--normal-border": "var(--edge)",
+					"--border-radius": "8px",
 				} as React.CSSProperties
 			}
 			theme={resolvedTheme}

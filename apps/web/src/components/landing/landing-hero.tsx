@@ -1,33 +1,54 @@
+import type { CSSProperties } from "react";
+
+import { personStyle } from "@gloss/dashboard/utils/person-color";
 import { Link } from "@tanstack/react-router";
 
-import { HighlightMark } from "./highlight-mark";
+import { LEAD, TEXT_LINK } from "@/components/page";
+import { buttonVariants } from "@/components/ui/button";
+import { REPO_URL } from "@/lib/contact";
+import { STORES } from "@/lib/stores";
 
+import { FRIEND } from "./demo-highlights";
+
+/** The title is marked the way a page would be: yours, then a friend's. */
 export function LandingHero() {
 	return (
-		<section className="flex w-full flex-col gap-10 px-6 pt-20 text-landing-ink sm:gap-12 sm:px-16 sm:pt-28">
-			<h1 className="font-display text-[clamp(3rem,8.5vw,5.5rem)] leading-[1.06] tracking-[-0.02em] text-landing-ink">
+		<section className="pt-10 pb-12 md:pt-20 md:pb-16">
+			<h1 className="text-[clamp(2.75rem,8vw,5rem)] leading-[1.08] tracking-[-0.015em]">
 				Read{" "}
-				<HighlightMark color="peach" bloom>
+				{/* Literata's line box is tall, so the fill is drawn to the letters. */}
+				<mark className="mx-[-0.06em] bg-transparent bg-[linear-gradient(var(--own),var(--own))] bg-size-[100%_1.1em] bg-position-[0_82%] bg-no-repeat px-[0.06em] text-on-own">
 					closely,
-				</HighlightMark>{" "}
-				together.
+				</mark>{" "}
+				<mark
+					className="g-mark-friend decoration-[0.06em] underline-offset-[0.14em]"
+					style={personStyle(FRIEND.color) as CSSProperties}
+				>
+					together.
+				</mark>
 			</h1>
-			<p className="max-w-[36ch] text-lg leading-relaxed text-pretty text-landing-ink-muted sm:text-xl">
-				Save what you highlight. See what your friends marked.
+			<p className={`mt-7 max-w-[46ch] ${LEAD}`}>
+				Gloss lets you highlight any page on the web and write beside it. When a
+				friend reads the same page, you see what each other marked.
 			</p>
-			<div className="flex flex-wrap items-center gap-6">
-				<Link
-					to="/install"
-					className="inline-flex items-center gap-2.5 bg-highlight-own px-5 py-3.5 text-[15px] font-medium text-landing-ink transition-opacity hover:opacity-90"
-				>
-					Get the extension <span aria-hidden="true">→</span>
+			<div className="mt-8 flex flex-wrap items-center gap-x-6 gap-y-4">
+				<Link className={buttonVariants({ size: "lg" })} to="/install">
+					Get the extension
 				</Link>
-				<Link
-					to="/login"
-					className="text-[15px] text-landing-ink-muted transition-colors hover:text-landing-ink"
-				>
-					or log in
-				</Link>
+				<p className="text-body text-soft">
+					{STORES.chrome.url
+						? "For Chrome and Firefox."
+						: "On Firefox now. Coming to the Chrome Web Store."}{" "}
+					<a
+						className={TEXT_LINK}
+						href={REPO_URL}
+						rel="noopener noreferrer"
+						target="_blank"
+					>
+						Open source
+					</a>
+					.
+				</p>
 			</div>
 		</section>
 	);

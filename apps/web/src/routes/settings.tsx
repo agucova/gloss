@@ -1,15 +1,16 @@
-import type { ReactNode } from "react";
-
 import { api } from "@convex/_generated/api";
+import { audiencesFor } from "@gloss/dashboard/utils/audience";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery } from "convex/react";
 import { toast } from "sonner";
 
-import Loader from "@/components/loader";
+import { GreyLine, LoadingLines } from "@/components/library/list-parts";
 import { AccountSettings } from "@/components/settings/account";
 import { CuriusSettings } from "@/components/settings/curius";
+import { SettingSelect, SettingsSection } from "@/components/settings/layout";
 import { ChangeSavedPages } from "@/components/settings/saved-pages";
 import { SecuritySettings } from "@/components/settings/security";
+import { type ThemeChoice, useSyncedTheme } from "@/components/theme-provider";
 import { errorMessage } from "@/lib/errors";
 import { requireSession } from "@/lib/require-session";
 
@@ -19,16 +20,16 @@ export const Route = createFileRoute("/settings")({
 	head: () => ({ meta: [{ title: "Settings · Gloss" }] }),
 });
 
-const VISIBILITY_OPTIONS = [
-	{ value: "public", label: "Anyone" },
-	{ value: "friends", label: "Friends only" },
-	{ value: "private", label: "Only me" },
-] as const;
+/** Defaults never include Curius, which has its own switch below. */
+const AUDIENCE_OPTIONS = audiencesFor(false).map(({ visibility, label }) => ({
+	value: visibility,
+	label,
+}));
 
 const DISPLAY_FILTER_OPTIONS = [
-	{ value: "anyone", label: "Everyone" },
-	{ value: "friends", label: "Friends and me" },
 	{ value: "me", label: "Only me" },
+	{ value: "friends", label: "Friends and me" },
+	{ value: "anyone", label: "Everyone" },
 ] as const;
 
 const COMMENT_OPTIONS = [
@@ -36,7 +37,14 @@ const COMMENT_OPTIONS = [
 	{ value: "expanded", label: "Expanded" },
 ] as const;
 
+const THEME_OPTIONS: ReadonlyArray<{ value: ThemeChoice; label: string }> = [
+	{ value: "system", label: "Same as your device" },
+	{ value: "light", label: "Light" },
+	{ value: "dark", label: "Dark" },
+];
+
 function SettingsPage() {
+	const { theme, setTheme } = useSyncedTheme();
 	const settings = useQuery(api.users.getSettings);
 	const updateSettings = useMutation(
 		api.users.updateSettings
@@ -50,79 +58,64 @@ function SettingsPage() {
 	async function save(changes: Parameters<typeof updateSettings>[0]) {
 		try {
 			await updateSettings(changes);
-			toast.success("Saved", { id: "settings-saved" });
+			toast("Saved", { id: "settings-saved" });
 		} catch (error) {
 			toast.error(errorMessage(error, "Couldn't save that change."));
 		}
 	}
 
-	if (!settings) {
-		return (
-			<div className="flex min-h-[60vh] items-center justify-center">
-				<Loader />
-			</div>
-		);
-	}
-
 	return (
-		<div className="mx-auto w-full max-w-page px-4 py-8 sm:px-6">
-			<div className="max-w-2xl space-y-12">
-				<h1 className="text-xl font-medium text-foreground">Settings</h1>
-
-				<AccountSettings />
-
-				<section aria-labelledby="privacy-heading">
-					<h2
-						className="mb-4 text-base font-medium text-foreground"
-						id="privacy-heading"
-					>
-						Privacy
-					</h2>
-					<div className="space-y-5">
-						<SettingSelect
-							description="Who can view your profile page"
-							id="profileVisibility"
-							onChange={(profileVisibility) => save({ profileVisibility })}
-							options={VISIBILITY_OPTIONS}
-							title="Profile"
-							value={settings.profileVisibility}
-						/>
-						<SettingSelect
-							description="Who can see new highlights you make"
-							id="highlightsVisibility"
-							onChange={(highlightsVisibility) =>
-								save({ highlightsVisibility })
-							}
-							options={VISIBILITY_OPTIONS}
-							title="Highlights"
-							value={settings.highlightsVisibility}
-						/>
-						<div className="space-y-1">
+		<main className="mx-auto w-full max-w-[860px] px-5 pt-8.5 pb-13 min-[760px]:px-7">
+			<h1 className="mb-8.5 text-[2rem] leading-[1.14]">Settings</h1>
+			{settings ? (
+				<>
+					<SettingsSection id="audience" title="Who can see what you save">
+						<div className="space-y-1.5">
 							<SettingSelect
 								description="Applies to pages you save from now on."
 								id="bookmarksVisibility"
 								onChange={(bookmarksVisibility) =>
 									save({ bookmarksVisibility })
 								}
-								options={VISIBILITY_OPTIONS}
+								options={AUDIENCE_OPTIONS}
 								title="Who can see pages you save"
 								value={settings.bookmarksVisibility}
 							/>
 							<ChangeSavedPages />
 						</div>
-					</div>
-				</section>
-
-				<section aria-labelledby="reading-heading">
-					<h2
-						className="mb-4 text-base font-medium text-foreground"
-						id="reading-heading"
-					>
-						Reading
-					</h2>
-					<div className="space-y-5">
 						<SettingSelect
-							description="Whose highlights appear on the pages you visit"
+							description="Applies to highlights you make from now on."
+							id="highlightsVisibility"
+							onChange={(highlightsVisibility) =>
+								save({ highlightsVisibility })
+							}
+							options={AUDIENCE_OPTIONS}
+							title="Highlights"
+							value={settings.highlightsVisibility}
+						/>
+						<SettingSelect
+							description="Who can open your profile page."
+							id="profileVisibility"
+							onChange={(profileVisibility) => save({ profileVisibility })}
+							options={AUDIENCE_OPTIONS}
+							title="Profile"
+							value={settings.profileVisibility}
+						/>
+					</SettingsSection>
+
+					<CuriusSettings />
+
+					<SettingsSection id="appearance" title="Appearance">
+						<SettingSelect
+							description="Light or dark, here and in the extension."
+							id="theme"
+							onChange={(choice) => void setTheme(choice)}
+							options={THEME_OPTIONS}
+							title="Theme"
+							value={theme}
+						/>
+						<SettingSelect
+							description="Whose highlights appear on the pages you visit."
 							id="highlightDisplayFilter"
 							onChange={(highlightDisplayFilter) =>
 								save({ highlightDisplayFilter })
@@ -132,67 +125,40 @@ function SettingsPage() {
 							value={settings.highlightDisplayFilter}
 						/>
 						<SettingSelect
-							description="How comment threads first appear"
+							description="How comments first appear on a page."
 							id="commentDisplayMode"
 							onChange={(commentDisplayMode) => save({ commentDisplayMode })}
 							options={COMMENT_OPTIONS}
 							title="Comments"
 							value={settings.commentDisplayMode}
 						/>
-					</div>
-				</section>
+					</SettingsSection>
 
-				<CuriusSettings />
-
-				<SecuritySettings />
-			</div>
-		</div>
+					<AccountSettings />
+					<SecuritySettings />
+				</>
+			) : (
+				<SettingsSkeleton />
+			)}
+		</main>
 	);
 }
 
-interface SettingSelectProps<T extends string> {
-	id: string;
-	title: string;
-	description: ReactNode;
-	value: T;
-	options: ReadonlyArray<{ value: T; label: string }>;
-	onChange: (value: T) => void;
-}
-
-function SettingSelect<T extends string>({
-	id,
-	title,
-	description,
-	value,
-	options,
-	onChange,
-}: SettingSelectProps<T>) {
+function SettingsSkeleton() {
 	return (
-		<div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-8">
-			<div>
-				<label className="text-sm text-foreground" htmlFor={id}>
-					{title}
-				</label>
-				<p className="text-xs text-muted-foreground" id={`${id}-description`}>
-					{description}
-				</p>
-			</div>
-			<select
-				aria-describedby={`${id}-description`}
-				className="h-9 w-full rounded-lg border border-input bg-background px-3 text-base text-foreground transition-colors outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 sm:w-48 sm:shrink-0 md:text-sm"
-				id={id}
-				onChange={(event) => {
-					const next = options.find((o) => o.value === event.target.value);
-					if (next) onChange(next.value);
-				}}
-				value={value}
-			>
-				{options.map((option) => (
-					<option key={option.value} value={option.value}>
-						{option.label}
-					</option>
-				))}
-			</select>
-		</div>
+		<LoadingLines label="Loading your settings">
+			{[1, 2, 3, 4].map((section) => (
+				<div
+					className="grid gap-x-13 gap-y-4 border-t border-rule py-8.5 min-[920px]:grid-cols-[176px_minmax(0,1fr)]"
+					key={section}
+				>
+					<GreyLine className="w-28" />
+					<div className="space-y-3">
+						<GreyLine className="w-2/5" />
+						<GreyLine className="w-3/5" />
+					</div>
+				</div>
+			))}
+		</LoadingLines>
 	);
 }

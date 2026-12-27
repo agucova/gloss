@@ -22,6 +22,9 @@ function toMessage(request: Record<string, unknown>): Message | null {
 				type: "CURIUS_START",
 				switchAccount: request.switchAccount === true,
 			};
+		case "SETTINGS_CHANGED":
+			// Only a hint. The background asks the server what they are now.
+			return { type: "SYNC_USER_SETTINGS" };
 		default:
 			return null;
 	}
@@ -58,6 +61,10 @@ export default defineContentScript({
 			const request = toMessage(data);
 			if (request) void forward(request, reply);
 		});
+
+		// An account used in a private window stays there, and signing out of the
+		// extension doesn't end it either.
+		if (browser.extension.inIncognitoContext) return;
 
 		// `storage` events don't fire in the page that made the change, and that
 		// is the page where people sign in, so compare the session token.

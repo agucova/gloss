@@ -93,13 +93,10 @@ function CuriusPeopleSection({ profileUrl, knownIds }: CuriusPeopleProps) {
 			id="curius"
 			ref={sectionRef}
 		>
-			<h2
-				className="mb-2 text-sm text-muted-foreground"
-				id="curius-people-heading"
-			>
+			<h2 className="g-label mb-1" id="curius-people-heading">
 				People you follow on Curius
 			</h2>
-			<ul className="divide-y divide-border/60">
+			<ul>
 				{shown.map((person) =>
 					person.glossUser ? (
 						<PersonRow
@@ -122,7 +119,8 @@ function CuriusPeopleSection({ profileUrl, knownIds }: CuriusPeopleProps) {
 						<PersonRow
 							detail={`@${person.handle} on Curius`}
 							key={person.id}
-							person={{ name: person.name }}
+							person={{ _id: `curius:${person.id}`, name: person.name }}
+							stacks
 						>
 							<div className="flex gap-1">
 								<Button
@@ -150,7 +148,7 @@ function CuriusPeopleSection({ profileUrl, knownIds }: CuriusPeopleProps) {
 			</ul>
 			{remaining.length > shown.length && (
 				<Button
-					className="mt-2"
+					className="mt-3"
 					onClick={() => setExpanded(true)}
 					size="sm"
 					variant="ghost"
@@ -191,18 +189,18 @@ function Matches({
 	}
 
 	if (!matches) {
-		return <p className="text-sm text-muted-foreground">Searching…</p>;
+		return <p className="text-body text-soft">Searching…</p>;
 	}
 	if (matches.length === 0) {
 		return (
-			<p className="text-sm leading-relaxed text-muted-foreground">
+			<p className="text-body text-soft">
 				We couldn't find {person.name} by name. They may use another one here,
 				or keep their profile private. You can send them an invitation instead.
 			</p>
 		);
 	}
 	return (
-		<ul className="divide-y divide-border/60">
+		<ul>
 			{matches.map((match) => (
 				<PersonRow key={match._id} person={match}>
 					{match.relationship === "none" ||

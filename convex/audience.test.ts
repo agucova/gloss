@@ -209,6 +209,87 @@ describe("a bookmark's own audience", () => {
 	});
 });
 
+describe("a page's note", () => {
+	it("is returned to its owner and never to anyone else", async () => {
+		const t = setup();
+		const ada = await signUp(t, "ada");
+		const bob = await signUp(t, "bob", { highlightDisplayFilter: "anyone" });
+		const eve = await signUp(t, "eve", { highlightDisplayFilter: "anyone" });
+		await befriend(t, ada.id, bob.id);
+		const { _id, urlHash, url } = await bookmark(ada, "page", "public");
+		await t.run((ctx) => ctx.db.patch(_id, { note: "secret words" }));
+		await highlight(ada, "page quote", "public", url);
+
+		const keyOf = async (user: User) => {
+			const key = `gloss_sk_${user.id}`;
+			const bytes = await crypto.subtle.digest(
+				"SHA-256",
+				new TextEncoder().encode(key)
+			);
+			const keyHash = Array.from(new Uint8Array(bytes), (b) =>
+				b.toString(16).padStart(2, "0")
+			).join("");
+			await t.run((ctx) =>
+				ctx.db.insert("apiKeys", {
+					userId: user.id,
+					keyHash,
+					keyPrefix: "gloss_sk",
+					name: "test",
+					scope: "read",
+					revoked: false,
+				})
+			);
+			return key;
+		};
+		const callCli = async (user: User) => {
+			const headers = { Authorization: `Bearer ${await keyOf(user)}` };
+			const paths = [
+				"/api/search?q=page",
+				"/api/search?q=secret",
+				"/api/bookmarks",
+				"/api/bookmarks/tags",
+				"/api/highlights/mine",
+			];
+			return Promise.all(
+				paths.map(async (path) => {
+					const response = await t.fetch(path, { headers });
+					expect(response.status).toBe(200);
+					return response.text();
+				})
+			);
+		};
+		const paginationOpts = firstPage;
+		const lists = { userId: ada.id, paginationOpts };
+		const bucket = { urlHashPrefix: urlHash.slice(0, 4) };
+		const everything = async ({ query }: Pick<User["as"], "query">) => [
+			await query(api.users.getUserBookmarks, lists),
+			await query(api.users.getUserBookmarks, { ...lists, search: "page" }),
+			await query(api.users.getUserHighlights, lists),
+			await query(api.users.getUserTags, { userId: ada.id }),
+			await query(api.users.getByUsername, { username: "ada" }),
+			await query(api.feed.home, {}),
+			await query(api.feed.feedBookmarks, { paginationOpts }),
+			await query(api.feed.feedHighlights, { paginationOpts }),
+			await query(api.search.search, { q: "page" }),
+			await query(api.search.search, { q: "secret" }),
+			await query(api.highlights.getByUrl, bucket),
+			await query(api.highlights.getByUrl, { url }),
+			await query(api.bookmarks.getByUrl, bucket),
+			await query(api.bookmarks.checkUrl, { url }),
+			await query(api.bookmarks.list, { paginationOpts }),
+		];
+		for (const viewer of [bob.as, eve.as, t]) {
+			const seen = JSON.stringify(await everything(viewer));
+			expect(seen).toContain("page");
+			expect(seen).not.toContain("secret");
+		}
+		for (const user of [bob, eve]) {
+			expect((await callCli(user)).join()).not.toContain("secret words");
+		}
+		expect(JSON.stringify(await everything(ada.as))).toContain("secret words");
+	});
+});
+
 describe("a highlight's page title", () => {
 	const url = "https://example.com/page";
 	const titlesFor = async (
@@ -251,8 +332,6 @@ describe("a highlight's page title", () => {
 		expect(await titlesFor(ada.as, ada, "quokka")).toEqual(known);
 		expect(await titlesFor(bob.as, ada, "quokka")).toEqual(known);
 		expect(await titlesFor(eve.as, ada, "quokka")).toEqual(unknown);
-		const gallery = await t.query(api.highlights.listPublic, {});
-		expect(gallery[0]?.title).toBeUndefined();
 		const home = async () =>
 			(await bob.as.query(api.feed.home, {})).items.find(
 				(i) => i.kind === "highlight"

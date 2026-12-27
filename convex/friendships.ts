@@ -1,12 +1,16 @@
 import { ConvexError, v } from "convex/values";
 
 import type { Doc, Id } from "./_generated/dataModel";
-import type { MutationCtx } from "./_generated/server";
+import type { MutationCtx, QueryCtx } from "./_generated/server";
 
 import { mutation, query } from "./_generated/server";
+import { pageTitle } from "./lib/audience";
 import { getAuthenticatedUser, requireAuth } from "./lib/auth";
+import { bookmarkSources, highlightSources } from "./lib/friendItems";
 import { getFriendIds, getFriendshipRows, publicUser } from "./lib/friends";
 import { assertWithinLimit } from "./lib/ratelimit";
+import { mergeNewestFirst, parseTimeCursor, savedTime } from "./lib/recency";
+import { extractDomain } from "./lib/url";
 
 /** How long a declined requester waits before asking the same person again. */
 const REJECTION_COOLDOWN_MS = 30 * 24 * 60 * 60 * 1000;
@@ -38,7 +42,7 @@ export const sendRequest = mutation({
 		await assertWithinLimit(ctx, "friendRequestPerDay", userId);
 
 		const target = await ctx.db.get(args.addresseeId);
-		if (!target) throw new ConvexError("User not found");
+		if (!target || target.banned) throw new ConvexError("User not found");
 
 		const rows = await getFriendshipRows(ctx, userId, args.addresseeId);
 		if (rows.some((r) => r.status === "accepted")) {
@@ -143,6 +147,31 @@ export const removeFriend = mutation({
 	},
 });
 
+/** Friends whose newest page is looked up, given Convex's read limit. */
+const MAX_LAST_READ = 400;
+
+/** The newest thing a friend saved or highlighted that friends may see. */
+async function loadLastRead(ctx: QueryCtx, friend: Doc<"users">) {
+	const cursor = parseTimeCursor(null);
+	const { page } = await mergeNewestFirst<Doc<"highlights"> | Doc<"bookmarks">>(
+		[
+			...highlightSources(ctx, [friend], cursor),
+			...bookmarkSources(ctx, [friend], cursor),
+		],
+		1,
+		cursor
+	);
+	const item = page[0];
+	if (!item) return null;
+	const title =
+		"selector" in item ? await pageTitle(ctx, item, "friend") : item.title;
+	return {
+		title: title || extractDomain(item.url),
+		url: item.url,
+		savedAt: savedTime(item),
+	};
+}
+
 export const listFriends = query({
 	args: {},
 	handler: async (ctx) => {
@@ -150,10 +179,15 @@ export const listFriends = query({
 		if (!auth) return [];
 		const ids = await getFriendIds(ctx, auth.userId);
 		const friends = await Promise.all(ids.map((id) => ctx.db.get(id)));
-		return friends
+		const present = friends
 			.filter((f) => f !== null)
-			.map(publicUser)
 			.toSorted((a, b) => a.name.localeCompare(b.name));
+		return Promise.all(
+			present.map(async (friend, i) => ({
+				...publicUser(friend),
+				lastRead: i < MAX_LAST_READ ? await loadLastRead(ctx, friend) : null,
+			}))
+		);
 	},
 });
 
@@ -170,10 +204,29 @@ export const listPending = query({
 			)
 			.order("desc")
 			.take(200);
+		if (pending.length === 0) return [];
+
+		const ids = await getFriendIds(ctx, auth.userId);
+		const ownFriends = (
+			await Promise.all(ids.map((id) => ctx.db.get(id)))
+		).filter((f) => f !== null);
 		const withUsers = await Promise.all(
 			pending.map(async (f) => {
 				const requester = await ctx.db.get(f.requesterId);
-				return { ...f, requester: requester && publicUser(requester) };
+				const theirs = new Set(await getFriendIds(ctx, f.requesterId));
+				return {
+					...f,
+					requester:
+						requester && !requester.banned ? publicUser(requester) : null,
+					// Someone with a private profile isn't named as a link between
+					// others, not even to a friend.
+					mutualFriends: ownFriends
+						.filter(
+							(o) => theirs.has(o._id) && o.profileVisibility !== "private"
+						)
+						.slice(0, 3)
+						.map((o) => o.name),
+				};
 			})
 		);
 		return withUsers.filter((f) => f.requester !== null);
@@ -196,7 +249,11 @@ export const listSent = query({
 		const withUsers = await Promise.all(
 			sent.map(async (f) => {
 				const addressee = await ctx.db.get(f.addresseeId);
-				return { ...f, addressee: addressee && publicUser(addressee) };
+				return {
+					...f,
+					addressee:
+						addressee && !addressee.banned ? publicUser(addressee) : null,
+				};
 			})
 		);
 		return withUsers.filter((f) => f.addressee !== null);

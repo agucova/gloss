@@ -18,6 +18,7 @@ import { Route as PrivacyRouteImport } from './routes/privacy'
 import { Route as ProfileRouteImport } from './routes/profile'
 import { Route as ReadLaterRouteImport } from './routes/read-later'
 import { Route as SettingsRouteImport } from './routes/settings'
+import { Route as TagsRouteImport } from './routes/tags'
 import { Route as TermsRouteImport } from './routes/terms'
 import { Route as WelcomeRouteImport } from './routes/welcome'
 import { Route as CliAuthorizeRouteImport } from './routes/cli/authorize'
@@ -70,6 +71,11 @@ const SettingsRoute = SettingsRouteImport.update({
   path: '/settings',
   getParentRoute: () => rootRouteImport,
 } as any)
+const TagsRoute = TagsRouteImport.update({
+  id: '/tags',
+  path: '/tags',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const TermsRoute = TermsRouteImport.update({
   id: '/terms',
   path: '/terms',
@@ -111,6 +117,7 @@ export interface FileRoutesByFullPath {
   '/profile': typeof ProfileRoute
   '/read-later': typeof ReadLaterRoute
   '/settings': typeof SettingsRoute
+  '/tags': typeof TagsRoute
   '/terms': typeof TermsRoute
   '/welcome': typeof WelcomeRoute
   '/cli/authorize': typeof CliAuthorizeRoute
@@ -128,6 +135,7 @@ export interface FileRoutesByTo {
   '/profile': typeof ProfileRoute
   '/read-later': typeof ReadLaterRoute
   '/settings': typeof SettingsRoute
+  '/tags': typeof TagsRoute
   '/terms': typeof TermsRoute
   '/welcome': typeof WelcomeRoute
   '/cli/authorize': typeof CliAuthorizeRoute
@@ -146,6 +154,7 @@ export interface FileRoutesById {
   '/profile': typeof ProfileRoute
   '/read-later': typeof ReadLaterRoute
   '/settings': typeof SettingsRoute
+  '/tags': typeof TagsRoute
   '/terms': typeof TermsRoute
   '/welcome': typeof WelcomeRoute
   '/cli/authorize': typeof CliAuthorizeRoute
@@ -165,6 +174,7 @@ export interface FileRouteTypes {
     | '/profile'
     | '/read-later'
     | '/settings'
+    | '/tags'
     | '/terms'
     | '/welcome'
     | '/cli/authorize'
@@ -182,6 +192,7 @@ export interface FileRouteTypes {
     | '/profile'
     | '/read-later'
     | '/settings'
+    | '/tags'
     | '/terms'
     | '/welcome'
     | '/cli/authorize'
@@ -199,6 +210,7 @@ export interface FileRouteTypes {
     | '/profile'
     | '/read-later'
     | '/settings'
+    | '/tags'
     | '/terms'
     | '/welcome'
     | '/cli/authorize'
@@ -217,6 +229,7 @@ export interface RootRouteChildren {
   ProfileRoute: typeof ProfileRoute
   ReadLaterRoute: typeof ReadLaterRoute
   SettingsRoute: typeof SettingsRoute
+  TagsRoute: typeof TagsRoute
   TermsRoute: typeof TermsRoute
   WelcomeRoute: typeof WelcomeRoute
   CliAuthorizeRoute: typeof CliAuthorizeRoute
@@ -290,6 +303,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SettingsRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/tags': {
+      id: '/tags'
+      path: '/tags'
+      fullPath: '/tags'
+      preLoaderRoute: typeof TagsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/terms': {
       id: '/terms'
       path: '/terms'
@@ -345,6 +365,7 @@ const rootRouteChildren: RootRouteChildren = {
   ProfileRoute: ProfileRoute,
   ReadLaterRoute: ReadLaterRoute,
   SettingsRoute: SettingsRoute,
+  TagsRoute: TagsRoute,
   TermsRoute: TermsRoute,
   WelcomeRoute: WelcomeRoute,
   CliAuthorizeRoute: CliAuthorizeRoute,

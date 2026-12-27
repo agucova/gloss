@@ -12,8 +12,9 @@ import {
 	type QueryCtx,
 } from "./_generated/server";
 import {
+	DEFAULT_AUDIENCE,
 	bookmarkDelta,
-	bookmarkVisibility,
+	intendedVisibility,
 	type Visibility,
 } from "./lib/audience";
 import {
@@ -25,10 +26,13 @@ import { getAuthenticatedUser, requireAuth } from "./lib/auth";
 import { listOwnBookmarks } from "./lib/bookmarks";
 import { cascadeDeleteBookmark } from "./lib/cascade";
 import {
+	findLeftover,
 	sendsNewSaves,
 	syncBookmark,
 	withdrawBookmark,
 } from "./lib/curiusSync";
+import { loadFriendMarks } from "./lib/friendMarks";
+import { newHold, release, scheduleRelease } from "./lib/holds";
 import { keepBookmark } from "./lib/imports";
 import { assertMaxLength, clampLimit, LIMITS, truncate } from "./lib/limits";
 import { assertWithinLimit } from "./lib/ratelimit";
@@ -71,6 +75,12 @@ export const create = mutation({
 		tags: v.optional(v.array(v.string())),
 		/** Who sees it. The user's default for new pages when absent. */
 		visibility: v.optional(visibilityValidator),
+		/**
+		 * Saved in passing: keep it private for 30 seconds, then give it its
+		 * audience and send it to Curius. Meanwhile the owner gets the audience
+		 * to come and the time as `held`.
+		 */
+		hold: v.optional(v.boolean()),
 		/** Send it to Curius too. Only an explicit true ever does. */
 		toCurius: v.optional(v.boolean()),
 		/** A UUID made by the client, reused when it repeats this request. */
@@ -96,9 +106,14 @@ export const create = mutation({
 		const visibility =
 			args.visibility ??
 			(await ctx.db.get(userId))?.bookmarksVisibility ??
-			"public";
+			DEFAULT_AUDIENCE;
 		assertSendable(args.toCurius, visibility);
 		const asked = args.toCurius === true && (await sendsNewSaves(ctx, userId));
+
+		const held = args.hold
+			? await newHold(ctx, userId, { visibility, toCurius: asked })
+			: undefined;
+		const visibleNow = held ? "private" : visibility;
 
 		const text = {
 			title: truncate(args.title, LIMITS.title),
@@ -115,14 +130,16 @@ export const create = mutation({
 			ogImage: safeImage(args.ogImage),
 			searchContent: bookmarkSearchContent({ ...text, url }),
 			savedAt: Date.now(),
-			visibility,
+			visibility: visibleNow,
+			held,
 			audienceSetAt: Date.now(),
-			toCurius: asked || undefined,
+			toCurius: (!held && asked) || undefined,
 		});
 		await bumpCounts(ctx, userId, {
 			bookmarks: 1,
-			...bookmarkDelta(visibility, 1),
+			...bookmarkDelta(visibleNow, 1),
 		});
+		if (held) await scheduleRelease(ctx, bookmarkId, held);
 
 		for (const tagId of await getOrCreateTags(ctx, userId, args.tags ?? [])) {
 			await ctx.db.insert("bookmarkTags", { bookmarkId, tagId });
@@ -144,7 +161,10 @@ export const remove = mutation({
 			...bookmarkDelta(existing.visibility, -1),
 			importedPages: isUntouchedImport(existing) ? -1 : 0,
 		});
-		return { success: true };
+		const { userId, urlHash } = existing;
+		// It may stay on Curius; `curius.removeCopy` takes this.
+		const leftOnCurius = await findLeftover(ctx, userId, urlHash);
+		return { success: true, leftOnCurius };
 	},
 });
 
@@ -176,12 +196,27 @@ export const listReadLater = query({
 			.collect();
 		const bookmarks = await Promise.all(
 			links
-				.slice(0, clampLimit(args.limit, 20, 1000))
+				.slice(0, clampLimit(args.limit, 20, 500))
 				.map((link) => ctx.db.get(link.bookmarkId))
+		);
+		const items = bookmarks.filter((b) => b !== null);
+		const marks = await loadFriendMarks(
+			ctx,
+			auth.userId,
+			items.slice(0, 100).map((b) => b.urlHash),
+			{ withSaves: true }
 		);
 		return {
 			items: await Promise.all(
-				bookmarks.filter((b) => b !== null).map((b) => withTags(ctx, b))
+				items.map(async (b) => {
+					const found = marks.get(b.urlHash);
+					return {
+						...(await withTags(ctx, b)),
+						// Missing for pages far down, which aren't looked up.
+						friends: found?.people,
+						passage: found?.passage ?? undefined,
+					};
+				})
 			),
 			total: links.length,
 		};
@@ -250,7 +285,7 @@ export const update = mutation({
 		const existing = await requireOwn(ctx, args.id);
 		const { userId } = existing;
 		const visibility =
-			args.visibility ?? bookmarkVisibility(existing, await ctx.db.get(userId));
+			args.visibility ?? intendedVisibility(existing, await ctx.db.get(userId));
 		assertSendable(args.toCurius, visibility);
 		const asked =
 			args.toCurius === true &&
@@ -262,15 +297,26 @@ export const update = mutation({
 
 		const title = args.title ?? existing.title;
 		const description = args.description ?? existing.description;
+		// During a hold this only changes what happens at its end. One that has
+		// run out without taking effect gives way to a new choice.
+		const { held } = existing;
+		const staysHeld =
+			held &&
+			visibility !== "private" &&
+			(held.until > Date.now() || !args.visibility);
+		const visibleNow = staysHeld ? "private" : visibility;
+		const toCurius =
+			asked ||
+			(args.toCurius === undefined &&
+				(held ? held.toCurius : existing.toCurius)) ||
+			undefined;
 		await ctx.db.patch(args.id, {
 			title,
 			description,
-			visibility,
+			visibility: visibleNow,
+			held: staysHeld ? { ...held, visibility, toCurius } : undefined,
 			audienceSetAt: args.visibility ? Date.now() : existing.audienceSetAt,
-			toCurius:
-				asked ||
-				(args.toCurius === undefined && existing.toCurius) ||
-				undefined,
+			toCurius: staysHeld ? undefined : toCurius,
 			searchContent: bookmarkSearchContent({
 				title,
 				description,
@@ -279,9 +325,9 @@ export const update = mutation({
 			}),
 		});
 
-		if (visibility !== existing.visibility) {
+		if (visibleNow !== existing.visibility) {
 			await bumpCounts(ctx, userId, bookmarkDelta(existing.visibility, -1));
-			await bumpCounts(ctx, userId, bookmarkDelta(visibility, 1));
+			await bumpCounts(ctx, userId, bookmarkDelta(visibleNow, 1));
 		}
 		if (args.tags !== undefined) {
 			await syncTags(
@@ -368,6 +414,12 @@ export const continueAudienceChange = internalMutation({
 	args: { userId: v.id("users"), startedAt: v.number() },
 	handler: (ctx, { userId, startedAt }) =>
 		stepAudienceChange(ctx, userId, startedAt),
+});
+
+/** End of a hold set by `create`. */
+export const releaseHold = internalMutation({
+	args: { id: v.id("bookmarks"), until: v.number() },
+	handler: (ctx, { id, until }) => release(ctx, id, until),
 });
 
 // ─── Helper functions ───────────────────────────────

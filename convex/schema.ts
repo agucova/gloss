@@ -72,6 +72,9 @@ export default defineSchema({
 		// What `bookmarksVisibility` was when it was first changed. Bookmarks
 		// without an audience of their own keep it (convex/lib/audience.ts).
 		olderBookmarksVisibility: v.optional(visibilityValidator),
+		// `migrations.narrowSignupDefault` changed `bookmarksVisibility`, and the
+		// user hasn't chosen since. Lets that be undone for exactly these.
+		signupDefaultNarrowed: v.optional(v.boolean()),
 		// A change of audience for saved pages under way
 		// (convex/lib/audienceChange.ts).
 		audienceChange: v.optional(
@@ -106,6 +109,7 @@ export default defineSchema({
 		.index("by_username", ["username"])
 		.index("by_email", ["email"])
 		.index("by_authId", ["authId"])
+		.index("by_banned", ["banned"])
 		// Powers people search. Text search matches the last word as a prefix.
 		.searchIndex("search_name", { searchField: "name" }),
 
@@ -171,7 +175,6 @@ export default defineSchema({
 		.index("by_userId_visibility_savedAt", ["userId", "visibility", "savedAt"])
 		.index("by_urlHash_visibility", ["urlHash", "visibility"])
 		.index("by_visibility_urlHash", ["visibility", "urlHash"])
-		.index("by_visibility_savedAt", ["visibility", "savedAt"])
 		.index("by_urlHash", ["urlHash"])
 		.index("by_userId_urlHash", ["userId", "urlHash"])
 		.index("by_visibility", ["visibility"])
@@ -205,6 +208,16 @@ export default defineSchema({
 		visibility: v.optional(visibilityValidator),
 		// When the user last chose it for this page in particular.
 		audienceSetAt: v.optional(v.number()),
+		// Saved in passing, and so far only for its owner: `visibility` is
+		// "private", and becomes this at `until` (convex/lib/holds.ts). Never
+		// shown to anyone else.
+		held: v.optional(
+			v.object({
+				visibility: visibilityValidator,
+				until: v.number(),
+				toCurius: v.optional(v.boolean()),
+			})
+		),
 		// Metadata for rich link previews
 		favicon: v.optional(v.string()),
 		ogImage: v.optional(v.string()),
@@ -214,10 +227,16 @@ export default defineSchema({
 		searchContent: v.optional(v.string()),
 		// Same meaning as on `highlights`.
 		savedAt: v.optional(v.float64()),
-		// The user's own note, brought over from Curius. Private to them.
+		// The user's own note, brought over from Curius. Only they ever get it,
+		// and imports rely on that: notes come along even onto pages that more
+		// people see than the import was meant for. If notes can ever be shared,
+		// those already here must stay private.
 		note: v.optional(v.string()),
 		importSource: v.optional(v.string()),
 		importedAt: v.optional(v.float64()),
+		// Curius tags already brought over. Ones the user has removed since are
+		// among them, and stay removed when importing again.
+		importedTags: v.optional(v.array(v.string())),
 		// Set by the user's own changes, which undoing an import respects.
 		updatedAt: v.optional(v.float64()),
 		// The user asked for this one to go to Curius too, and it was eligible
@@ -275,10 +294,17 @@ export default defineSchema({
 		// Denormalized content for FTS
 		searchContent: v.optional(v.string()),
 		updatedAt: v.optional(v.float64()),
+		// When it was written, if that wasn't in Gloss.
+		savedAt: v.optional(v.number()),
+		// Set on comments brought over from Curius. The id also stays on
+		// deleted ones, so importing again doesn't bring them back.
+		importSource: v.optional(v.string()),
+		externalId: v.optional(v.string()),
 	})
 		.index("by_highlightId", ["highlightId"])
 		.index("by_authorId", ["authorId"])
 		.index("by_parentId", ["parentId"])
+		.index("by_authorId_externalId", ["authorId", "externalId"])
 		.searchIndex("search_content", {
 			searchField: "searchContent",
 			filterFields: ["authorId"],
@@ -294,6 +320,22 @@ export default defineSchema({
 	})
 		.index("by_commentId", ["commentId"])
 		.index("by_mentionedUserId", ["mentionedUserId"]),
+
+	// New comments someone hasn't seen: a row goes once they answer in the
+	// thread or mark it seen, and after 14 days (convex/lib/unread.ts).
+	unreadComments: defineTable({
+		userId: v.id("users"),
+		commentId: v.id("comments"),
+		highlightId: v.id("highlights"),
+		kind: v.union(
+			v.literal("mention"),
+			v.literal("reply"),
+			v.literal("comment")
+		),
+	})
+		.index("by_userId", ["userId"])
+		.index("by_userId_highlightId", ["userId", "highlightId"])
+		.index("by_commentId", ["commentId"]),
 
 	// ──────────────────────────────────────────────
 	// Friendships
@@ -329,6 +371,34 @@ export default defineSchema({
 		.index("by_userId", ["userId"])
 		.index("by_userId_name", ["userId", "name"])
 		.index("by_userId_isSystem", ["userId", "isSystem"]),
+
+	// Names of tags the user renamed, merged or removed, and what importing
+	// from Curius uses instead. Without `to`, the tag is left out.
+	tagAliases: defineTable({
+		userId: v.id("users"),
+		name: v.string(),
+		to: v.optional(v.string()),
+	}).index("by_userId_name", ["userId", "name"]),
+
+	// What merging or removing tags changed, kept for an hour to undo it
+	// (convex/lib/tagEdits.ts).
+	tagUndos: defineTable({
+		userId: v.id("users"),
+		expiresAt: v.number(),
+		tags: v.array(
+			v.object({
+				name: v.string(),
+				color: v.optional(v.string()),
+				bookmarkIds: v.array(v.id("bookmarks")),
+			})
+		),
+		// The tag they were merged into, and the pages that got it that way.
+		into: v.optional(
+			v.object({ tagId: v.id("tags"), added: v.array(v.id("bookmarks")) })
+		),
+	})
+		.index("by_userId", ["userId"])
+		.index("by_expiresAt", ["expiresAt"]),
 
 	// ──────────────────────────────────────────────
 	// Bookmark tags (junction table)
@@ -386,6 +456,9 @@ export default defineSchema({
 		refusedAt: v.optional(v.number()),
 		// Sends since the last longer pause, to space them out.
 		sendBurst: v.optional(v.object({ count: v.number(), lastAt: v.number() })),
+		removalBurst: v.optional(
+			v.object({ count: v.number(), lastAt: v.number() })
+		),
 		lastSentAt: v.optional(v.number()),
 		brokeAt: v.optional(v.number()),
 		// The import: who sees it, what didn't come over, and undoing it.
@@ -461,7 +534,8 @@ export default defineSchema({
 		kind: v.union(
 			v.literal("saveBookmark"),
 			v.literal("saveHighlight"),
-			v.literal("deleteHighlight")
+			v.literal("deleteHighlight"),
+			v.literal("deletePage")
 		),
 		// Fixed for the life of the job, so Curius can recognize a repeat.
 		operationId: v.string(),
@@ -471,6 +545,8 @@ export default defineSchema({
 		highlightId: v.optional(v.id("highlights")),
 		// What to delete there.
 		curiusId: v.optional(v.string()),
+		// Where that is, as the highlight itself may be gone from Gloss.
+		url: v.optional(v.string()),
 		attempts: v.number(),
 		// Attempts that failed in a way that casts doubt on the job itself.
 		rejections: v.number(),
@@ -480,9 +556,20 @@ export default defineSchema({
 		leaseExpiresAt: v.optional(v.number()),
 	})
 		.index("by_userId", ["userId"])
+		.index("by_userId_kind", ["userId", "kind"])
 		.index("by_nextAttemptAt", ["nextAttemptAt"])
 		.index("by_bookmarkId", ["bookmarkId"])
 		.index("by_highlightId", ["highlightId"]),
+
+	// Pages in a user's Curius account that Gloss put there, which it may
+	// therefore delete (convex/lib/curiusPages.ts).
+	curiusPages: defineTable({
+		userId: v.id("users"),
+		urlHash: v.string(),
+		url: v.string(),
+		curiusAccount: v.string(),
+		savedAt: v.number(),
+	}).index("by_userId_urlHash", ["userId", "urlHash"]),
 
 	// One row: deployment-wide Curius switches. See curiusOutbox.control.
 	curiusControl: defineTable({
@@ -500,10 +587,11 @@ export default defineSchema({
 	// asked of it (convex/curiusFake.ts). Ignored without ALLOW_DEV_MINT.
 	curiusFakes: defineTable({
 		userId: v.id("users"),
-		savingToCurius: v.optional(v.boolean()),
+		savingToCurius: v.optional(v.union(v.boolean(), v.literal("paused"))),
 		timings: v.optional(v.record(v.string(), v.number())),
 		account: v.optional(v.any()),
 		library: v.optional(v.any()),
+		knownPages: v.optional(v.any()),
 		friendHighlights: v.optional(v.any()),
 		following: v.optional(v.any()),
 		failWith: v.optional(v.number()),

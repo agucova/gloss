@@ -2,7 +2,7 @@ import { applyReleaseEnv } from "@gloss/config/release-env.mjs";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync } from "node:fs";
 import path from "node:path";
 import solid from "vite-plugin-solid";
 import { defineConfig, type UserManifest } from "wxt";
@@ -104,6 +104,9 @@ const FIREFOX_MIN_VERSION = "140.0";
  */
 const REQUIRED_ENV = ["VITE_CONVEX_URL", "VITE_CONVEX_SITE_URL"];
 
+/** The typefaces, which the build copies in. */
+const FONTS_DIR = path.resolve(__dirname, "../../packages/fonts");
+
 /** Top-level paths that play no part in building the extension. */
 const NOT_BUILD_INPUTS = /^(\.|e2e\/|docs\/|apps\/web\/public\/)/;
 
@@ -146,6 +149,19 @@ export default defineConfig({
 			// Load .env from monorepo root (VITE_CONVEX_URL, VITE_CONVEX_SITE_URL, etc.)
 			envDir: path.resolve(__dirname, "../.."),
 			plugins: [
+				{
+					// The extension serves its fonts from `/fonts`, where the UI
+					// on other people's pages can reach them too.
+					name: "gloss:font-paths",
+					enforce: "pre",
+					transform(code, id) {
+						if (!id.startsWith(path.join(FONTS_DIR, "fonts.css"))) return;
+						return {
+							code: code.replaceAll('url("./', 'url("/fonts/'),
+							map: null,
+						};
+					},
+				},
 				{
 					name: "gloss:require-convex-env",
 					enforce: "pre",
@@ -205,7 +221,7 @@ export default defineConfig({
 		// context, so the extension origin has to expose them to every page
 		// the content script runs on.
 		web_accessible_resources: [
-			{ resources: ["fonts/*"], matches: ["<all_urls>"] },
+			{ resources: ["fonts/instrument-sans/*"], matches: ["<all_urls>"] },
 		],
 		// Each browser reads only its own identity field, and Chrome rejects a
 		// manifest carrying `browser_specific_settings`, so they stay split.
@@ -229,6 +245,17 @@ export default defineConfig({
 				}),
 	}),
 	hooks: {
+		// Shared with the web app. Each LICENSE has to ship beside its fonts.
+		"build:publicAssets": (_wxt, files) => {
+			for (const entry of readdirSync(FONTS_DIR, { recursive: true })) {
+				const file = String(entry);
+				if (!/\.woff2$|LICENSE$/.test(file)) continue;
+				files.push({
+					absoluteSrc: path.join(FONTS_DIR, file),
+					relativeDest: path.join("fonts", file),
+				});
+			}
+		},
 		"zip:sources:start": (wxt) => {
 			wxt.config.zip.includeSources = listSources(wxt.config.zip.sourcesRoot);
 			wxt.config.zip.excludeSources = [];

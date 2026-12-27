@@ -11,8 +11,10 @@ import {
 	query,
 	type QueryCtx,
 } from "./_generated/server";
+import { describeSync } from "./curiusOutbox";
 import { closeAccount } from "./lib/account";
 import {
+	DEFAULT_AUDIENCE,
 	fallbackVisibility,
 	getViewer,
 	pageTitle,
@@ -145,6 +147,15 @@ export const updateProfile = mutation({
 	},
 });
 
+/** As much about Curius as a page needs to know, which isn't why. */
+async function summarizeSync(
+	ctx: QueryCtx,
+	connection: Doc<"curiusCredentials">
+): Promise<"ok" | "login" | "trouble"> {
+	const { state } = (await describeSync(ctx, connection)).sync;
+	return state === "ok" || state === "login" ? state : "trouble";
+}
+
 export const getSettings = query({
 	args: {},
 	handler: async (ctx) => {
@@ -159,7 +170,7 @@ export const getSettings = query({
 		return {
 			profileVisibility: user.profileVisibility ?? "public",
 			highlightsVisibility: user.highlightsVisibility ?? "friends",
-			bookmarksVisibility: user.bookmarksVisibility ?? "public",
+			bookmarksVisibility: user.bookmarksVisibility ?? DEFAULT_AUDIENCE,
 			highlightDisplayFilter: user.highlightDisplayFilter ?? "friends",
 			commentDisplayMode: user.commentDisplayMode ?? "collapsed",
 			themePreference: user.themePreference ?? "system",
@@ -167,6 +178,7 @@ export const getSettings = query({
 			savingToCurius: writes !== "unavailable",
 			sendNewSaves: connection?.sendNewSaves ?? null,
 			firstSendShown: user.curiusFirstSendShown ?? false,
+			curiusSync: connection && (await summarizeSync(ctx, connection)),
 		};
 	},
 });
@@ -200,6 +212,7 @@ export const updateSettings = mutation({
 			// of their own keep the one they had.
 			const user = await ctx.db.get(userId);
 			updates.olderBookmarksVisibility = user && fallbackVisibility(user);
+			updates.signupDefaultNarrowed = undefined;
 		}
 		if (args.highlightDisplayFilter !== undefined)
 			updates.highlightDisplayFilter = args.highlightDisplayFilter;

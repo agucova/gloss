@@ -229,9 +229,98 @@ describe("writing", () => {
 		});
 	});
 
+	test("saves a page that only someone else has saved", async () => {
+		const { client } = serve({
+			"bookmark.getByUrl": () => ({
+				link: { id: 7 },
+				bookmark: null,
+				highlights: [{ id: 70, text: "a quote", userId: "someone" }],
+			}),
+			"bookmark.create": () => ({ link: { id: 7 } }),
+			"highlight.saveSnippet": () => ({ id: 71 }),
+		});
+		expect(await client.saveBookmark(page)).toEqual({
+			linkId: "7",
+			alreadyExisted: false,
+		});
+		expect(await client.saveHighlight({ ...page, text: "a quote" })).toEqual({
+			highlightId: "71",
+			alreadyExisted: false,
+			createdPage: true,
+		});
+	});
+
+	describe("deleting a page", () => {
+		const savedAt = Date.parse("2026-12-27T10:00:00Z");
+		const mine = {
+			id: 341,
+			createdAt: "2026-12-27T10:00:02Z",
+			note: null,
+			isFavorite: false,
+			isToRead: false,
+			tags: [],
+		};
+		const remove = async (known: unknown) => {
+			const { client, calls } = serve({
+				"bookmark.getByUrl": () => known,
+				"bookmark.delete": () => ({ success: true }),
+			});
+			const result = await client.deletePage({
+				url: page.url,
+				ownerId: "u_1",
+				savedAt,
+			});
+			return [result, ...calls.slice(1).map((c) => c.input)];
+		};
+		const known = (bookmark: unknown, highlights: unknown[] = []) => ({
+			link: { id: 7 },
+			bookmark,
+			highlights,
+		});
+
+		test("uses the bookmark's id, not the link's", async () => {
+			const others = [{ id: 1, text: "x", userId: "someone" }];
+			expect(await remove(known(mine, others))).toEqual([
+				"deleted",
+				{ id: 341 },
+			]);
+		});
+
+		test("has nothing to do when it is gone", async () => {
+			expect(await remove(null)).toEqual(["gone"]);
+			expect(await remove(known(null))).toEqual(["gone"]);
+		});
+
+		test("keeps what the user has made their own", async () => {
+			for (const kept of [
+				known(mine, [{ id: 1, text: "x", userId: "u_1" }]),
+				known(mine, [{ odd: true }]),
+				known({ ...mine, note: "Mine" }),
+				known({ ...mine, tags: [{ id: 1 }] }),
+				known({ ...mine, createdAt: "2026-12-27T11:00:00Z" }),
+				known({ ...mine, createdAt: "2020-01-01T00:00:00Z" }),
+				known({ ...mine, createdAt: null }),
+				known({ ...mine, isFavorite: true }),
+				known({ ...mine, isToRead: true }),
+				// Not being told is no reason to assume there is nothing.
+				...["note", "isFavorite", "isToRead", "tags"].flatMap((field) => [
+					known({ ...mine, [field]: undefined }),
+					known({ ...mine, [field]: 1 }),
+				]),
+				{ link: { id: 7 }, bookmark: mine },
+			]) {
+				expect(await remove(kept)).toEqual(["kept"]);
+			}
+		});
+	});
+
 	test("leaves a page alone that is already saved", async () => {
 		const { client, calls } = serve({
-			"bookmark.getByUrl": () => ({ link: { id: 7 }, highlights: [] }),
+			"bookmark.getByUrl": () => ({
+				link: { id: 7 },
+				bookmark: { id: 341 },
+				highlights: [],
+			}),
 		});
 		expect(await client.saveBookmark(page)).toEqual({
 			linkId: "7",
@@ -244,17 +333,20 @@ describe("writing", () => {
 		const { client, calls } = serve({
 			"bookmark.getByUrl": () => ({
 				link: { id: 7 },
-				highlights: [{ id: 70, text: "a quote" }],
+				bookmark: { id: 341 },
+				highlights: [{ id: 70, text: "a quote", userId: "u_1" }],
 			}),
 			"highlight.saveSnippet": () => ({ id: 71 }),
 		});
 		expect(await client.saveHighlight({ ...page, text: "a quote" })).toEqual({
 			highlightId: "70",
 			alreadyExisted: true,
+			createdPage: false,
 		});
 		expect(await client.saveHighlight({ ...page, text: "another" })).toEqual({
 			highlightId: "71",
 			alreadyExisted: false,
+			createdPage: false,
 		});
 		expect(
 			calls.filter((c) => c.procedure === "highlight.saveSnippet")
@@ -278,6 +370,25 @@ describe("writing", () => {
 		});
 		expect(await reasonOf(client.saveBookmark(page))).toBe("unreachable");
 		expect(calls).toHaveLength(2);
+	});
+
+	test("only deletes a highlight that is still there", async () => {
+		const remove = async (highlights: unknown[]) => {
+			const { client, calls } = serve({
+				"bookmark.getByUrl": () => ({
+					link: { id: 7 },
+					bookmark: null,
+					highlights,
+				}),
+				"highlight.delete": () => ({}),
+			});
+			await client.deleteHighlight("70", page.url);
+			return calls.length === 2;
+		};
+		const other = { id: 71, text: "x", userId: "u_1" };
+		expect(await remove([{ ...other, id: 70 }])).toBe(true);
+		expect(await remove([other])).toBe(false);
+		expect(await remove([other, { odd: true }])).toBe(true);
 	});
 
 	test("refuses an id that isn't one of Curius'", async () => {

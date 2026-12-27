@@ -4,6 +4,7 @@
  *
  *   bunx convex run migrations:backfillSavedAt '{"table":"highlights"}'
  *   bunx convex run migrations:backfillSavedAt '{"table":"bookmarks"}'
+ *   bunx convex run migrations:narrowSignupDefault '{"mode":"dryRun"}'
  *   bunx convex run migrations:backfillBookmarkAudience
  *   bunx convex run migrations:recountUsers
  *   bunx convex run migrations:scrubDeletedComments
@@ -39,6 +40,69 @@ export const backfillSavedAt = internalMutation({
 				cursor: page.continueCursor,
 			});
 		}
+	},
+});
+
+/**
+ * Signing up used to store "public" for saved pages. For accounts that never
+ * changed it since this release, share future pages with friends instead. Pages
+ * already saved keep their audience: those without one of their own follow
+ * `olderBookmarksVisibility`. Whether someone wanted "public" from the start
+ * can't be told, and those people can choose it again.
+ *
+ * `dryRun` only counts. `undo` goes back for those who haven't chosen since;
+ * pages they saved in between keep the audience they got. The totals are
+ * logged at the end.
+ */
+export const narrowSignupDefault = internalMutation({
+	args: {
+		mode: v.union(v.literal("dryRun"), v.literal("apply"), v.literal("undo")),
+		...cursorArg,
+		counts: v.optional(
+			v.object({ accounts: v.number(), affected: v.number() })
+		),
+	},
+	handler: async (ctx, { mode, cursor, counts }) => {
+		const page = await ctx.db
+			.query("users")
+			.paginate({ numItems: 200, cursor: cursor ?? null });
+		const affected = page.page.filter((user) =>
+			mode === "undo"
+				? user.signupDefaultNarrowed
+				: // Set by the first change of the setting, whatever it was.
+					user.bookmarksVisibility === "public" &&
+					user.olderBookmarksVisibility === undefined
+		);
+		for (const { _id } of affected) {
+			if (mode === "apply") {
+				await ctx.db.patch(_id, {
+					bookmarksVisibility: "friends",
+					olderBookmarksVisibility: "public",
+					signupDefaultNarrowed: true,
+				});
+			}
+			if (mode === "undo") {
+				await ctx.db.patch(_id, {
+					bookmarksVisibility: "public",
+					olderBookmarksVisibility: undefined,
+					signupDefaultNarrowed: undefined,
+				});
+			}
+		}
+		const total = {
+			accounts: (counts?.accounts ?? 0) + page.page.length,
+			affected: (counts?.affected ?? 0) + affected.length,
+		};
+		if (page.isDone) {
+			console.log(`narrowSignupDefault ${mode}`, total);
+		} else {
+			await ctx.scheduler.runAfter(0, internal.migrations.narrowSignupDefault, {
+				mode,
+				cursor: page.continueCursor,
+				counts: total,
+			});
+		}
+		return { ...total, done: page.isDone };
 	},
 });
 

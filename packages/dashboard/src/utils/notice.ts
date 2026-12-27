@@ -17,6 +17,8 @@ export interface CuriusStatus {
 	sync?: {
 		state: "ok" | "not_permitted" | PauseCause;
 		waiting: number;
+		/** How many of those are removals, so still public on Curius. */
+		removing?: number;
 		since?: number | null;
 	};
 }
@@ -59,12 +61,18 @@ export function curiusNotice(
 	}
 	const { sync } = status;
 	if (!sync || sync.state === "ok") return undefined;
-	const dismissKey = `${sync.state}:${sync.since ?? ""}`;
+	// A removal starting to wait is news, even to someone who dismissed this.
+	const removals = sync.removing ? ":removing" : "";
+	const dismissKey = `${sync.state}:${sync.since ?? ""}${removals}`;
 	if (dismissKey === dismissedKey) return undefined;
 	if (sync.state === "not_permitted")
 		return { text: REFUSED_NOTICE, dismissKey };
 	return {
-		...pauseNotice({ cause: sync.state, waiting: sync.waiting }),
+		...pauseNotice({
+			cause: sync.state,
+			waiting: sync.waiting,
+			removing: sync.removing,
+		}),
 		dismissKey,
 	};
 }

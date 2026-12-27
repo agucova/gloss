@@ -2,7 +2,8 @@ import { afterEach, describe, expect, it } from "bun:test";
 
 import type { StreamItem } from "../types";
 
-import { groupByPage, listNames } from "./group-by-page";
+import { groupByPage, isSamePassage, listNames } from "./group-by-page";
+import { initials } from "./initials";
 import { matchCuriusPeople } from "./match-people";
 import { mergeFeeds } from "./merge-feeds";
 import { curiusNotice } from "./notice";
@@ -13,8 +14,11 @@ import {
 	safeHref,
 	titleFromUrl,
 } from "./page-url";
-import { distinctHues, personHue } from "./person-tint";
-import { moveActive, toSearchHits } from "./search-results";
+import { personColor, personColors, personKey } from "./person-color";
+import { rankPages } from "./rank-pages";
+import { relativeDay } from "./relative-day";
+import { arrangeResults, markMatches, toSearchHits } from "./search-results";
+import { sharedColors } from "./shared-colors";
 import { clearSnapshot, readSnapshot, writeSnapshot } from "./snapshot";
 
 const eve = { _id: "eve", name: "Eve" };
@@ -40,7 +44,7 @@ describe("groupByPage", () => {
 			item({ savedAt: 9, url: "https://www.a.test/essay/", text: "two" }),
 		]);
 		expect(groups.map((g) => g.domain)).toEqual(["a.test", "b.test"]);
-		expect(groups[0]?.highlights).toHaveLength(2);
+		expect(groups[0]?.passages).toHaveLength(2);
 	});
 
 	it("takes the title from a bookmark of the same page", () => {
@@ -60,8 +64,27 @@ describe("groupByPage", () => {
 		expect(group?.savers).toEqual([]);
 	});
 
+	it("joins people who marked nearly the same words, most people first", () => {
+		const sentence = "An evaluation is only as good as its decision";
+		const [group] = groupByPage([
+			item({ text: "something else" }),
+			item({ text: `${sentence}.`, commentCount: 1 }),
+			item({ text: sentence, user: bob, commentCount: 2 }),
+		]);
+		expect(group?.passages).toHaveLength(2);
+		expect(group?.passages[0]?.people).toEqual([eve, bob]);
+		expect(group?.passages[0]?.commentCount).toBe(3);
+		expect(isSamePassage("the", `${sentence} the`)).toBe(false);
+	});
+
+	it("puts whoever wrote the comment shown first", () => {
+		const comment = { content: "Yes", author: bob };
+		const [group] = groupByPage([item({}), item({ user: bob, comment })]);
+		expect(group?.passages[0]?.people).toEqual([bob, eve]);
+	});
+
 	it("drops a passage repeated under another id", () => {
-		expect(groupByPage([item({}), item({})])[0]?.highlights).toHaveLength(1);
+		expect(groupByPage([item({}), item({})])[0]?.passages).toHaveLength(1);
 	});
 });
 
@@ -117,53 +140,169 @@ describe("page urls", () => {
 	});
 });
 
+describe("rankPages", () => {
+	const DAY = 86_400_000;
+	const now = 100 * DAY;
+	const page = (url: string, daysAgo: number, ...users: (typeof eve)[]) =>
+		users.map((user) => item({ url, user, savedAt: now - daysAgo * DAY }));
+	const rank = (...items: StreamItem[][]) => {
+		const { lead, recent, earlier } = rankPages(groupByPage(items.flat()), now);
+		return [
+			lead?.domain,
+			recent.map((p) => p.domain),
+			earlier.map((p) => p.domain),
+		];
+	};
+
+	it("leads with the page most friends marked this week", () => {
+		expect(
+			rank(
+				page("https://new.test", 0, eve),
+				page("https://both.test", 3, eve, bob),
+				page("https://old.test", 30, eve, bob)
+			)
+		).toEqual(["both.test", ["new.test"], ["old.test"]]);
+	});
+
+	it("leads with nothing when no page has two friends", () => {
+		expect(
+			rank(page("https://a.test", 1, eve), page("https://b.test", 2, bob))
+		).toEqual([undefined, ["a.test", "b.test"], []]);
+	});
+
+	it("falls back to older pages after a quiet week", () => {
+		expect(rank(page("https://old.test", 8, eve, bob))).toEqual([
+			undefined,
+			[],
+			["old.test"],
+		]);
+	});
+});
+
+describe("relativeDay", () => {
+	it("counts calendar days, not hours", () => {
+		const morning = new Date(2026, 4, 14, 0, 5).getTime();
+		const daysAgo = (n: number) => new Date(2026, 4, 14 - n, 23, 50).getTime();
+		expect(relativeDay(morning, morning)).toBe("today");
+		expect(relativeDay(daysAgo(1), morning)).toBe("yesterday");
+		expect(relativeDay(daysAgo(3), morning)).toBe(
+			new Date(daysAgo(3)).toLocaleDateString(undefined, { weekday: "long" })
+		);
+		expect(relativeDay(new Date(2024, 0, 2).getTime(), morning)).toContain(
+			"2024"
+		);
+	});
+});
+
 describe("search", () => {
 	const row = {
+		entityType: "highlight",
 		entityId: "1",
 		content: "c",
 		url: "https://a.test/x",
 		userId: "me",
 	};
-
-	it("keeps comments with the passage they are about", () => {
-		const [hit] = toSearchHits(
-			[
-				{
-					...row,
-					entityType: "comment",
-					highlightText: "quoted",
-					userId: "eve",
-					user: eve,
-				},
-			],
-			"me"
-		);
-		expect(hit).toMatchObject({
-			kind: "comment",
-			context: "quoted",
-			author: "Eve",
-		});
+	const passage = (entityId: string, content: string) => ({
+		...row,
+		entityId,
+		content,
 	});
 
-	it("does not name the reader, and drops unlinkable rows", () => {
+	it("drops rows that lead nowhere, and knows the reader's own", () => {
 		const hits = toSearchHits(
 			[
-				{ ...row, entityType: "highlight", user: { name: "Me" } },
-				{ ...row, entityType: "highlight", url: null },
+				row,
+				{ ...row, url: null },
 				{ ...row, entityType: "bookmark", url: "javascript:1" },
+				{ ...row, entityType: "comment", userId: "eve", user: eve },
 			],
 			"me"
 		);
-		expect(hits).toHaveLength(1);
-		expect(hits[0]?.author).toBeUndefined();
+		expect(hits.map(({ isOwn }) => isOwn)).toEqual([true, false]);
 	});
 
-	it("moves through results and wraps", () => {
-		expect(moveActive(-1, 1, 3)).toBe(0);
-		expect(moveActive(-1, -1, 3)).toBe(2);
-		expect(moveActive(2, 1, 3)).toBe(0);
-		expect(moveActive(0, -1, 3)).toBe(2);
-		expect(moveActive(0, 1, 0)).toBe(-1);
+	it("lines passages up on the last word typed", () => {
+		const hits = toSearchHits(
+			[
+				passage("1", "Good evaluations  change\ndecisions"),
+				passage("2", "A decision needs evaluation"),
+			],
+			"me"
+		);
+		const { lines, pages } = arrangeResults(hits, "evaluation decis");
+		expect(lines.map((l) => [l.before, l.match, l.after])).toEqual([
+			["Good evaluations change ", "decis", "ions"],
+			["A ", "decis", "ion needs evaluation"],
+		]);
+		expect(pages).toEqual([]);
+	});
+
+	it("lines up on an earlier word when nothing has the last", () => {
+		const hits = toSearchHits(
+			[passage("1", "One evaluation"), passage("2", "Another evaluation")],
+			"me"
+		);
+		const { lines } = arrangeResults(hits, "evaluation zebra");
+		expect(lines.map(({ match }) => match)).toEqual([
+			"evaluation",
+			"evaluation",
+		]);
+	});
+
+	it("gives a passage several people marked one row", () => {
+		const words = "An evaluation serves the decision";
+		const hits = toSearchHits(
+			[
+				{ ...passage("1", words), userId: "eve" },
+				{ ...passage("2", `${words}.`), userId: "me" },
+				passage("3", "No decision yet"),
+			],
+			"me"
+		);
+		const { lines, pages } = arrangeResults(hits, "decision");
+		expect(lines.map(({ hit, others }) => [hit.id, others])).toEqual([
+			["highlight-2", 1],
+			["highlight-3", 0],
+		]);
+		expect(pages).toEqual([]);
+	});
+
+	it("says which friends saved a page, but not the reader", () => {
+		const saved = { ...row, entityType: "bookmark", content: "Decisions" };
+		const hits = toSearchHits(
+			[
+				{ ...saved, entityId: "1", user: { _id: "me", name: "Me" } },
+				{ ...saved, entityId: "2", userId: "eve", user: eve },
+			],
+			"me"
+		);
+		expect(arrangeResults(hits, "decis").pages[0]?.savedBy).toEqual(["Eve"]);
+	});
+
+	it("shows one passage with its page rather than lined up alone", () => {
+		const hits = toSearchHits(
+			[
+				passage("1", "A decision"),
+				{ ...row, entityType: "bookmark", content: "Decisions" },
+			],
+			"me"
+		);
+		const { lines, pages } = arrangeResults(hits, "decis");
+		expect(lines).toEqual([]);
+		expect(pages).toHaveLength(1);
+		expect(pages[0]).toMatchObject({ title: "Decisions" });
+		expect(pages[0]?.hits).toHaveLength(1);
+	});
+
+	it("marks the starts of words, and treats symbols as text", () => {
+		const marked = (text: string, ...words: string[]) =>
+			markMatches(text, words)
+				.map((p) => (p.isMatch ? `[${p.text}]` : p.text))
+				.join("");
+		expect(marked("Art at heart", "art")).toBe("[Art] at heart");
+		expect(marked("C++ (new)", "c++", "(")).toBe("[C++] [(]new)");
+		expect(marked("東京都の話", "京都")).toBe("東[京都]の話");
+		expect(marked("plain")).toBe("plain");
 	});
 });
 
@@ -178,12 +317,15 @@ describe("snapshot", () => {
 
 	const snapshot = {
 		userId: "me",
-		stream: [],
+		me: eve,
+		pages: [],
+		notes: [],
+		requests: [],
 		hasFriends: false,
 		readLater: [],
 		readLaterTotal: 0,
 		highlights: [],
-		curiusConnected: false,
+		curius: { connected: false },
 	};
 
 	it("round-trips and clears", () => {
@@ -203,9 +345,43 @@ describe("snapshot", () => {
 
 describe("person colours", () => {
 	it("stays the same for one person and differs for people side by side", () => {
-		expect(personHue("eve")).toBe(personHue("eve"));
-		const ids = Array.from({ length: 8 }, (_, i) => `person-${i}`);
-		expect(new Set(distinctHues(ids).values()).size).toBe(8);
+		expect(personColor("eve")).toBe(personColor("eve"));
+		const ids = Array.from({ length: 12 }, (_, i) => `person-${i}`);
+		const colors = personColors(ids);
+		expect(new Set(ids.slice(0, 10).map((id) => colors.get(id))).size).toBe(10);
+		for (const color of colors.values()) expect(color).toBeWithin(0, 10);
+	});
+
+	it("keeps the screen's colors for a group unless two of them match", () => {
+		const screen = new Map([
+			["a", 3],
+			["b", 4],
+			["c", 3],
+		]);
+		expect(sharedColors(["a", "b"], screen)).toBe(screen);
+		const own = sharedColors(["a", "c"], screen);
+		expect(own.get("a")).not.toBe(own.get("c"));
+	});
+
+	it("follows someone from Curius to Gloss", () => {
+		expect(personKey({ glossId: "g1", curiusId: "7" })).toBe("g1");
+		expect(personKey({ curiusId: "7" })).toBe("curius:7");
+		expect(personKey({})).toBeUndefined();
+	});
+});
+
+describe("initials", () => {
+	it("takes the first and last words, or two letters of a single one", () => {
+		expect(initials("Ada King Lovelace")).toBe("AL");
+		expect(initials("mira")).toBe("MI");
+		expect(initials("Ada Lovelace", 1)).toBe("A");
+		expect(initials("  ")).toBe("?");
+	});
+
+	it("counts what people see as one character", () => {
+		expect(initials("Łukasz Żak")).toBe("ŁŻ");
+		expect(initials("👩‍🚀 Mira")).toBe("👩‍🚀M");
+		expect(initials("美咲")).toBe("美咲");
 	});
 });
 
@@ -242,7 +418,7 @@ describe("the same person on Gloss and Curius", () => {
 			item({}),
 			item({ user: { _id: "curius:7", name: eve.name } }),
 		]);
-		expect(group?.highlights).toHaveLength(2);
+		expect(group?.markers).toHaveLength(2);
 	});
 
 	it("matches verified accounts, and prefers the reader's own note", () => {
@@ -313,5 +489,17 @@ describe("curiusNotice", () => {
 		expect(curiusNotice(running, null)?.text).toBe(
 			"Bringing over your library…"
 		);
+	});
+});
+
+describe("a removal waiting on Curius", () => {
+	it("shows even if the pause was dismissed before", () => {
+		const status = (removing: number) => ({
+			connected: true,
+			sync: { state: "login" as const, waiting: 1, removing, since: 5 },
+		});
+		const dismissed = curiusNotice(status(0), null)?.dismissKey ?? null;
+		expect(curiusNotice(status(0), dismissed)).toBeUndefined();
+		expect(curiusNotice(status(1), dismissed)?.text).toContain("still public");
 	});
 });

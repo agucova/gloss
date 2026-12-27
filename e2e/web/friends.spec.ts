@@ -22,11 +22,11 @@ test("one person finds another, asks, and is accepted", async ({
 	await benPage.goto("/");
 	await benPage
 		.getByRole("navigation", { name: "Main" })
-		.getByRole("link", { name: /friends.*1/i })
+		.getByRole("link", { name: /people.*1/i })
 		.click();
 	await benPage.getByRole("button", { name: `Accept: ${ada.name}` }).click();
 	await expect(
-		benPage.getByRole("button", { name: `Friends: ${ada.name}` })
+		benPage.getByRole("button", { name: `More about ${ada.name}` })
 	).toBeVisible();
 
 	// Ada's page updates without a reload.

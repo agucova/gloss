@@ -1,5 +1,5 @@
 /**
- * Each saved page keeps its own audience: scenario 20 of
+ * Each saved page keeps its own audience: scenario 21 of
  * docs/curius-experience.md.
  */
 
@@ -31,7 +31,7 @@ async function audiences(user: TestUser) {
 	);
 }
 
-test("20: changing the default leaves every saved page as it was", async ({
+test("21: changing the default leaves every saved page as it was", async ({
 	newUser,
 	signIn,
 }) => {
@@ -59,7 +59,7 @@ test("20: changing the default leaves every saved page as it was", async ({
 	const seenBy = async (user: TestUser) => {
 		const page = await signIn(user);
 		await page.goto(`/u/${ada.username}`);
-		await page.getByRole("tab", { name: "Bookmarks" }).click();
+		await page.getByRole("tab", { name: "Saved pages" }).click();
 		await expect(page.getByText("For everyone")).toBeVisible();
 		const titles = [];
 		for (const title of Object.keys(before)) {
@@ -81,7 +81,7 @@ test("20: changing the default leaves every saved page as it was", async ({
 	expect(await seenBy(eve)).toEqual(["For everyone"]);
 });
 
-test("20: changing existing pages counts them, moves only those, and sends nothing", async ({
+test("21: changing existing pages counts them, moves only those, and sends nothing", async ({
 	newUser,
 }) => {
 	const ada = await newUser("Ada");
@@ -133,7 +133,7 @@ test("20: changing existing pages counts them, moves only those, and sends nothi
 	expect(await written()).toEqual([control]);
 });
 
-test("20: the bulk change in settings names its count, and Cancel changes nothing", async ({
+test("21: the bulk change in settings names its count, and Cancel changes nothing", async ({
 	newUser,
 	signIn,
 }) => {

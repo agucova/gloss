@@ -11,6 +11,8 @@
 
 type Request =
 	| { type: "PING" }
+	/** The account's settings are different, so ask the server again. */
+	| { type: "SETTINGS_CHANGED" }
 	/** Whether a Curius session has been noticed. Contacts nobody. */
 	| { type: "CURIUS_SEEN" }
 	/** Hands the Curius login to our server. Only ever sent from a click. */
@@ -33,6 +35,8 @@ const START_ERRORS = [
 	"changed",
 	/** The extension isn't signed in to Gloss. */
 	"signed_out",
+	/** Asked from a private window, which the extension takes no part in. */
+	"private_window",
 ] as const;
 
 /**

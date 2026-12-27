@@ -17,7 +17,11 @@ import { query } from "./_generated/server";
 import authConfig from "./auth.config";
 import betterAuthSchema from "./betterAuth/schema";
 import { closeAccount } from "./lib/account";
+import { DEFAULT_AUDIENCE } from "./lib/audience";
+import { bans } from "./lib/bans";
 import { rateLimiter } from "./lib/ratelimit";
+import { signInEmail } from "./lib/signInEmail";
+import { isDevDeployment } from "./lib/testUsers";
 
 /**
  * Better-Auth's CORS origin and the base for every redirect it issues.
@@ -112,7 +116,7 @@ export const authComponent = createClient<DataModel, typeof betterAuthSchema>(
 						image: authUser.image ?? undefined,
 						profileVisibility: "public",
 						highlightsVisibility: "friends",
-						bookmarksVisibility: "public",
+						bookmarksVisibility: DEFAULT_AUDIENCE,
 						highlightDisplayFilter: "friends",
 						commentDisplayMode: "collapsed",
 						themePreference: "system",
@@ -213,7 +217,7 @@ export const createAuthOptions = (
 			rpName: "Gloss",
 			origin: siteUrl || undefined,
 		}),
-		admin(),
+		bans(),
 	];
 
 	if (isMagicLinkConfigured()) {
@@ -243,21 +247,7 @@ export const createAuthOptions = (
 						.send({
 							from: fromAddress,
 							to: email,
-							subject: "Sign in to Gloss",
-							html: `
-									<div style="font-family: system-ui, -apple-system, sans-serif; max-width: 480px; margin: 0 auto; padding: 40px 20px;">
-										<h1 style="font-size: 24px; font-weight: 500; margin-bottom: 24px; color: #1a1a1a;">Sign in to Gloss</h1>
-										<p style="font-size: 16px; line-height: 1.5; color: #4a4a4a; margin-bottom: 24px;">
-											Click the button below to sign in. This link expires in 10 minutes.
-										</p>
-										<a href="${url}" style="display: inline-block; background: #1a1a1a; color: #ffffff; padding: 12px 24px; border-radius: 8px; text-decoration: none; font-size: 14px; font-weight: 500;">
-											Sign in to Gloss
-										</a>
-										<p style="font-size: 14px; line-height: 1.5; color: #8a8a8a; margin-top: 32px;">
-											If you didn't request this email, you can safely ignore it.
-										</p>
-									</div>
-								`,
+							...signInEmail(url),
 							headers: isProduction
 								? undefined
 								: { "X-Entity-Ref-ID": crypto.randomUUID() },
@@ -285,8 +275,10 @@ export const createAuthOptions = (
 	// `test.login({ userId })` — no password required. The plugin is wired
 	// up in `/api/auth/_dev/create-session` in convex/http.ts. ALLOW_DEV_MINT
 	// must NEVER be set on the prod deployment.
-	const allowDevMint = process.env.ALLOW_DEV_MINT === "true";
-	if (allowDevMint) plugins.push(testUtils());
+	//
+	// The same goes for the admin plugin. Its endpoints let whoever has the
+	// admin role impersonate anyone; only the seeded development panel uses it.
+	if (isDevDeployment()) plugins.push(testUtils(), admin());
 
 	return {
 		baseURL: process.env.CONVEX_SITE_URL,

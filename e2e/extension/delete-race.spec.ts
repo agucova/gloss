@@ -7,7 +7,13 @@ import type { BrowserContext, Page } from "@playwright/test";
 
 import { CONVEX_URL } from "../fixtures/backend";
 import { addHighlight, highlightsOn } from "../fixtures/data";
-import { articleUrl, expect, signIn, test } from "../fixtures/extension";
+import {
+	articleUrl,
+	expect,
+	signIn,
+	stopWorker,
+	test,
+} from "../fixtures/extension";
 import {
 	expectHighlights,
 	highlightedTexts,
@@ -82,10 +88,7 @@ test("a deletion the server never got is finished by a restarted worker", async 
 	await (await confirmDelete(page)).click();
 	await expect.poll(deletion.held).toBe(1);
 
-	const workers = await context.newPage();
-	await workers.goto("chrome://serviceworker-internals");
-	await workers.getByRole("button", { name: "Stop" }).first().click();
-	await expect(workers.getByText("STOPPED").first()).toBeVisible();
+	await stopWorker(context);
 	deletion.drop();
 	expect(await highlightsOn(ada, url)).toHaveLength(1);
 

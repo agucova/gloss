@@ -35,14 +35,14 @@ export function TagInput(props: TagInputProps) {
 
 	return (
 		<div class="mt-3">
-			<div class="flex flex-wrap items-center gap-1.5">
+			<div class="flex flex-wrap items-center gap-1.5 rounded-md border border-field bg-bg p-1 focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-ink">
 				<For each={props.tags}>
 					{(tag) => (
-						<span class="inline-flex items-center gap-1 rounded-full bg-secondary py-1 pr-1.5 pl-2.5 text-xs text-foreground">
+						<span class="g-tag">
 							{tag}
 							<button
 								aria-label={`Remove tag ${tag}`}
-								class="cursor-pointer rounded-full px-1 leading-none text-muted-foreground hover:text-foreground"
+								class="-mr-1 grid size-6 cursor-pointer place-items-center rounded text-soft hover:text-ink"
 								disabled={props.disabled}
 								onClick={() =>
 									props.onChange(props.tags.filter((name) => name !== tag))
@@ -57,7 +57,7 @@ export function TagInput(props: TagInputProps) {
 				<input
 					aria-label="Add a tag"
 					autocomplete="off"
-					class="min-w-24 flex-1 bg-transparent py-1 text-xs text-foreground outline-none placeholder:text-muted-foreground"
+					class="h-7.5 min-w-24 flex-1 bg-transparent px-1.5 text-[15px] outline-none placeholder:text-soft"
 					maxLength={50}
 					onInput={(event) => setInput(event.currentTarget.value)}
 					onKeyDown={(event) => {
@@ -76,7 +76,7 @@ export function TagInput(props: TagInputProps) {
 					<For each={suggestions()}>
 						{(name) => (
 							<button
-								class="cursor-pointer rounded-full border border-border px-2.5 py-1 text-xs text-muted-foreground hover:text-foreground"
+								class="g-tag cursor-pointer text-soft hover:text-ink"
 								onClick={() => add(name)}
 								type="button"
 							>

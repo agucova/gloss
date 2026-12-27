@@ -7,6 +7,7 @@ import { createSignal } from "solid-js";
 import type { Id } from "../../../convex/_generated/dataModel";
 import type { Comment, UserSettings } from "../utils/messages";
 import type { IndicatorCorner } from "./domain-settings";
+import type { Box } from "./geometry";
 import type { PageSelection } from "./selection";
 
 export interface ToastAction {
@@ -19,6 +20,7 @@ export interface Toast {
 	actions: ToastAction[];
 	/** Stay until acted on; otherwise the toast leaves by itself. */
 	sticky?: boolean;
+	durationMs?: number;
 }
 
 export interface OpenPanel {
@@ -41,6 +43,8 @@ export const [selection, setSelection] = createSignal<PageSelection | null>(
 	null
 );
 export const [panel, setPanel] = createSignal<OpenPanel | null>(null);
+/** Where the open thread is, so that nothing is drawn half under it. */
+export const [panelBox, setPanelBox] = createSignal<Box | null>(null);
 export const [toast, setToast] = createSignal<Toast | null>(null);
 export const [notesVisible, setNotesVisible] = createSignal(false);
 export const [corner, setCorner] = createSignal<IndicatorCorner>("top-right");
@@ -61,6 +65,14 @@ export const [incomplete, setIncomplete] = createSignal(false);
 export const [placements, setPlacements] = createSignal(0);
 /** Bumped at most once a frame while the page scrolls or changes size. */
 export const [viewport, setViewport] = createSignal(0);
+
+/** Colors of the people on this page other than the reader. */
+export const [people, setPeople] = createSignal<
+	ReadonlyMap<string | undefined, number>
+>(new Map());
+
+/** Whether the reader last used the keyboard rather than a pointer. */
+export const [byKeyboard, setByKeyboard] = createSignal(false);
 
 /** Unsent notes, kept while their panel is closed. */
 export const drafts = new Map<string, Draft>();

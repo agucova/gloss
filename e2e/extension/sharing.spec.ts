@@ -38,7 +38,7 @@ test("two people become friends and read each other's highlights", async ({
 	await benWeb.goto(`${WEB_URL}/friends`);
 	await benWeb.getByRole("button", { name: `Accept: ${ada.name}` }).click();
 	await expect(
-		benWeb.getByRole("button", { name: `Friends: ${ada.name}` })
+		benWeb.getByRole("button", { name: `More about ${ada.name}` })
 	).toBeVisible();
 
 	// Now Ben sees the highlight and leaves a note that Ada can read.
@@ -47,7 +47,7 @@ test("two people become friends and read each other's highlights", async ({
 	const benPanel = await openHighlight(benArticle, PASSAGE);
 	await expect(benPanel).toHaveAccessibleName(`Highlight by ${ada.name}`);
 	await benPanel.getByRole("textbox").fill("I thought so too");
-	await benPanel.getByRole("textbox").press("Enter");
+	await benPanel.getByRole("textbox").press("ControlOrMeta+Enter");
 	await expect(benPanel.getByText("I thought so too")).toBeVisible();
 
 	await openArticle(adaArticle, url);

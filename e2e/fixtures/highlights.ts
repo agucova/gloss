@@ -8,7 +8,7 @@
 
 import { expect, type Locator, type Page } from "@playwright/test";
 
-const SAVED = "^gloss-(own|friend-\\d+)$";
+const SAVED = "^gloss-(own|friend-\\d+(-[ab])?|friend-more)$";
 
 /** Open a page and wait until the extension has loaded its highlights. */
 export async function openArticle(page: Page, url: string): Promise<void> {
@@ -42,12 +42,11 @@ export async function expectHighlights(
 /** Select `text`, which must sit in one text node, by dragging the mouse. */
 export async function selectText(page: Page, text: string): Promise<void> {
 	const { start, end } = await page.evaluate((wanted) => {
-		const walker = document.createTreeWalker(
-			document.body,
-			NodeFilter.SHOW_TEXT
-		);
+		// Not from `document.body`, which some test pages hide.
+		const walker = document.createTreeWalker(document, NodeFilter.SHOW_TEXT);
 		while (walker.nextNode()) {
 			const node = walker.currentNode;
+			if (!node.parentElement?.getClientRects().length) continue;
 			const index = node.textContent?.indexOf(wanted) ?? -1;
 			if (index < 0) continue;
 			node.parentElement?.scrollIntoView({ block: "center" });

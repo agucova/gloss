@@ -94,7 +94,6 @@ export function ProfileEditModal({ profile, onClose }: ProfileEditModalProps) {
 							label="Name"
 						>
 							<Input
-								className="h-9 rounded-lg"
 								aria-describedby={`${field.name}-error`}
 								aria-invalid={field.state.meta.errors.length > 0}
 								id={field.name}
@@ -116,7 +115,7 @@ export function ProfileEditModal({ profile, onClose }: ProfileEditModalProps) {
 							label="Bio"
 						>
 							<textarea
-								className="flex min-h-[80px] w-full rounded-lg border border-input bg-transparent px-3 py-2 text-sm transition-colors outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:cursor-not-allowed disabled:bg-input/50 disabled:opacity-50 dark:bg-input/30"
+								className="g-field min-h-24 text-base md:text-body"
 								aria-describedby={`${field.name}-error`}
 								aria-invalid={field.state.meta.errors.length > 0}
 								id={field.name}
@@ -127,21 +126,8 @@ export function ProfileEditModal({ profile, onClose }: ProfileEditModalProps) {
 								placeholder="A short bio about yourself"
 								value={field.state.value}
 							/>
-							<p className="mt-1 flex justify-between text-xs text-muted-foreground">
-								<span className="flex items-center gap-1">
-									<svg
-										aria-hidden="true"
-										className="h-3.5 w-3.5"
-										fill="currentColor"
-										viewBox="0 0 16 16"
-									>
-										<path d="M14 3a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H2a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h12zM2 2a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H2z" />
-										<path d="M9.146 8.146a.5.5 0 0 1 .708 0L11.5 9.793l1.646-1.647a.5.5 0 0 1 .708.708l-2 2a.5.5 0 0 1-.708 0l-2-2a.5.5 0 0 1 0-.708z" />
-										<path d="M11.5 5a.5.5 0 0 1 .5.5v4a.5.5 0 0 1-1 0v-4a.5.5 0 0 1 .5-.5z" />
-										<path d="M3.56 11V5.01h1.064l1.216 3.376 1.208-3.376h1.064V11H7.12V6.78L5.872 10.16H5.208L3.96 6.78V11H3.56z" />
-									</svg>
-									Markdown supported
-								</span>
+							<p className="mt-1 flex justify-between text-meta text-soft">
+								<span>You can use Markdown for links and emphasis.</span>
 								<span>{field.state.value.length}/280</span>
 							</p>
 						</FormField>
@@ -156,7 +142,6 @@ export function ProfileEditModal({ profile, onClose }: ProfileEditModalProps) {
 							label="Website"
 						>
 							<Input
-								className="h-9 rounded-lg"
 								aria-describedby={`${field.name}-error`}
 								aria-invalid={field.state.meta.errors.length > 0}
 								id={field.name}
@@ -179,11 +164,11 @@ export function ProfileEditModal({ profile, onClose }: ProfileEditModalProps) {
 							label="X (Twitter)"
 						>
 							<div className="flex">
-								<span className="flex h-9 items-center rounded-l-lg border border-r-0 border-input bg-muted px-3 text-sm text-muted-foreground">
+								<span className="flex h-10 items-center rounded-l-md border border-r-0 border-field bg-wash px-3 text-body text-soft">
 									@
 								</span>
 								<Input
-									className="h-9 flex-1 rounded-l-none rounded-r-lg"
+									className="flex-1 rounded-l-none"
 									aria-describedby={`${field.name}-error`}
 									aria-invalid={field.state.meta.errors.length > 0}
 									id={field.name}
@@ -206,11 +191,11 @@ export function ProfileEditModal({ profile, onClose }: ProfileEditModalProps) {
 							label="GitHub"
 						>
 							<div className="flex">
-								<span className="flex h-9 items-center rounded-l-lg border border-r-0 border-input bg-muted px-3 text-sm text-muted-foreground">
+								<span className="flex h-10 items-center rounded-l-md border border-r-0 border-field bg-wash px-3 text-body text-soft">
 									@
 								</span>
 								<Input
-									className="h-9 flex-1 rounded-l-none rounded-r-lg"
+									className="flex-1 rounded-l-none"
 									aria-describedby={`${field.name}-error`}
 									aria-invalid={field.state.meta.errors.length > 0}
 									id={field.name}
@@ -225,19 +210,13 @@ export function ProfileEditModal({ profile, onClose }: ProfileEditModalProps) {
 					)}
 				</form.Field>
 
-				<div className="flex gap-3 pt-4">
-					<Button
-						className="flex-1"
-						onClick={onClose}
-						type="button"
-						variant="outline"
-					>
+				<div className="flex justify-end gap-2 pt-3">
+					<Button onClick={onClose} type="button" variant="ghost">
 						Cancel
 					</Button>
 					<form.Subscribe>
 						{(state) => (
 							<Button
-								className="flex-1"
 								disabled={!state.canSubmit || state.isSubmitting}
 								type="submit"
 							>
@@ -261,12 +240,12 @@ interface FormFieldProps {
 function FormField({ id, label, error, children }: FormFieldProps) {
 	return (
 		<div className="space-y-1.5">
-			<Label className="text-xs font-normal text-muted-foreground" htmlFor={id}>
+			<Label className="g-label" htmlFor={id}>
 				{label}
 			</Label>
 			{children}
 			<p
-				className="text-xs text-destructive empty:hidden"
+				className="text-meta text-bad empty:hidden"
 				id={`${id}-error`}
 				role="alert"
 			>

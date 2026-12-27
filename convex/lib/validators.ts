@@ -60,6 +60,9 @@ export const missingItemValidator = v.object({
 	reason: v.union(
 		v.literal("address"),
 		v.literal("empty"),
-		v.literal("comment")
+		v.literal("comment"),
+		v.literal("tag"),
+		// Already in Gloss, where more people see it than the import may show.
+		v.literal("audience")
 	),
 });

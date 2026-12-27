@@ -14,6 +14,7 @@ import {
 	type Visibility,
 } from "./audience";
 import { findConnectionRow, syncBookmark } from "./curiusSync";
+import { changeHeld } from "./holds";
 import { bumpCounts, getCounts } from "./stats";
 
 /*
@@ -96,6 +97,11 @@ async function mayHaveCopies(
 	userId: Id<"users">
 ): Promise<boolean> {
 	if (await findConnectionRow(ctx, userId)) return true;
+	const broughtByHighlight = await ctx.db
+		.query("curiusPages")
+		.withIndex("by_userId_urlHash", (q) => q.eq("userId", userId))
+		.first();
+	if (broughtByHighlight) return true;
 
 	const imported = ctx.db
 		.query("highlights")
@@ -147,6 +153,7 @@ export async function startAudienceChange(
 	}
 	const groups = LEVELS.filter((level) => level !== to && from.includes(level));
 	if (groups.length === 0) return;
+	await changeHeld(ctx, user._id, groups, to);
 	const now = Date.now();
 	const change: Change = {
 		from: groups,
@@ -181,7 +188,8 @@ export async function stepAudienceChange(
 
 	const delta: Partial<Counts> = {};
 	for (const b of result.page) {
-		if (bookmarkVisibility(b, user) !== level) continue;
+		// Pages on hold were seen to when the change began.
+		if (b.held || bookmarkVisibility(b, user) !== level) continue;
 		// Saved, or given an audience, since the user asked. Their latest word
 		// on that page counts, so leave it.
 		if (Math.max(b._creationTime, b.audienceSetAt ?? 0) > startedAt + 1) {

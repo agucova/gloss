@@ -15,6 +15,7 @@ import { toast } from "sonner";
 import type { CuriusStart, CuriusStartOptions } from "@/lib/extension-bridge";
 
 import Loader from "@/components/loader";
+import { LEAD, Page, TEXT_LINK, TITLE } from "@/components/page";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { errorMessage } from "@/lib/errors";
 import {
@@ -168,7 +169,7 @@ function ConnectCuriusPage() {
 		return (
 			<Screen
 				action={
-					<Link className={buttonVariants()} to="/install">
+					<Link className={buttonVariants({ size: "lg" })} to="/install">
 						Get the extension
 					</Link>
 				}
@@ -180,32 +181,45 @@ function ConnectCuriusPage() {
 		);
 	}
 
-	const connect = <Button onClick={() => void start()}>Connect Curius</Button>;
-	const tryAgain = <Button onClick={() => void start()}>Try again</Button>;
-	const notice = <SharingNotice />;
+	const connect = (
+		<Button onClick={() => void start()} size="lg">
+			Connect Curius
+		</Button>
+	);
+	const tryAgain = (
+		<Button onClick={() => void start()} size="lg">
+			Try again
+		</Button>
+	);
 
 	switch (step) {
 		case "start":
 			return needsLogin ? (
-				<Screen action={connect} title="Connect Curius again">
+				<Screen
+					action={connect}
+					note={<SharingNotice />}
+					title="Connect Curius again"
+				>
 					<p>
 						@{status.handle} is no longer logged in to Curius, so syncing is
 						paused. Your saves are safe in Gloss.
 					</p>
-					{notice}
 				</Screen>
 			) : (
-				<Screen action={connect} title="Bring your Curius library">
+				<Screen
+					action={connect}
+					note={<SharingNotice />}
+					title="Bring your Curius library"
+				>
 					<p>
 						Your pages and highlights come to Gloss, and your friends'
 						highlights show up as you read. Your library there stays as it is.
 					</p>
 					{isConnected && (
-						<p className="mt-4 text-foreground">
+						<p className="mt-3 text-ink">
 							You're connected as @{status.handle}.
 						</p>
 					)}
-					{notice}
 				</Screen>
 			);
 		case "confirming":
@@ -216,7 +230,11 @@ function ConnectCuriusPage() {
 			return (
 				<Screen
 					action={
-						<Button onClick={() => void leave("start")} variant="outline">
+						<Button
+							onClick={() => void leave("start")}
+							size="lg"
+							variant="outline"
+						>
 							Cancel
 						</Button>
 					}
@@ -229,7 +247,11 @@ function ConnectCuriusPage() {
 			return (
 				<Screen
 					action={
-						<Button onClick={() => void leave("start")} variant="outline">
+						<Button
+							onClick={() => void leave("start")}
+							size="lg"
+							variant="outline"
+						>
 							Cancel
 						</Button>
 					}
@@ -242,24 +264,30 @@ function ConnectCuriusPage() {
 			return (
 				<Screen
 					action={
-						<Button onClick={() => void start({ switchAccount: true })}>
+						<Button
+							onClick={() => void start({ switchAccount: true })}
+							size="lg"
+						>
 							Connect Curius
 						</Button>
 					}
+					note={<SharingNotice />}
 					title="Use a different account"
 				>
 					<p>
 						Gloss has deleted that login. Connect again, and Curius opens in
 						another tab. Log out there and into the account you want.
 					</p>
-					{notice}
 				</Screen>
 			);
 		case "taken":
 			return (
 				<Screen
 					action={
-						<Button onClick={() => void start({ switchAccount: true })}>
+						<Button
+							onClick={() => void start({ switchAccount: true })}
+							size="lg"
+						>
 							Use a different account
 						</Button>
 					}
@@ -284,11 +312,21 @@ function ConnectCuriusPage() {
 					Open Gloss from your browser's toolbar and sign in, then try again.
 				</Screen>
 			);
+		case "private_window":
+			return (
+				<Screen title="This needs an ordinary window">
+					The Gloss extension doesn't connect accounts from private windows.
+					Open this page in an ordinary window and connect there.
+				</Screen>
+			);
 		case "timed_out":
 			return (
-				<Screen action={connect} title="This took a while, so we stopped">
+				<Screen
+					action={connect}
+					note={<SharingNotice />}
+					title="This took a while, so we stopped"
+				>
 					<p>Nothing was kept.</p>
-					{notice}
 				</Screen>
 			);
 		case "failed":
@@ -307,7 +345,7 @@ function ConnectCuriusPage() {
 			return (
 				<Screen
 					action={
-						<Link className={buttonVariants()} to="/">
+						<Link className={buttonVariants({ size: "lg" })} to="/">
 							Back to Gloss
 						</Link>
 					}
@@ -322,15 +360,10 @@ function ConnectCuriusPage() {
 /** What pressing Connect does: that click hands over the login. */
 function SharingNotice() {
 	return (
-		<p className="mt-4">
+		<p>
 			This shares your Curius login with Gloss to find your account. We keep it
 			only if you confirm on the next screen, and then until you disconnect.{" "}
-			<a
-				className="text-foreground underline underline-offset-4"
-				href="/privacy"
-				rel="noopener"
-				target="_blank"
-			>
+			<a className={TEXT_LINK} href="/privacy" rel="noopener" target="_blank">
 				Privacy policy
 			</a>
 		</p>
@@ -354,10 +387,10 @@ function Reconnected({ handle }: { handle?: string }) {
 		<Screen
 			action={
 				<div className="flex gap-2">
-					<Link className={buttonVariants()} to="/">
+					<Link className={buttonVariants({ size: "lg" })} to="/">
 						Back to Gloss
 					</Link>
-					<Button onClick={() => void run()} variant="outline">
+					<Button onClick={() => void run()} size="lg" variant="outline">
 						Import again
 					</Button>
 				</div>
@@ -390,13 +423,13 @@ function Confirm({
 		status.connected && status.handle !== handle ? status.handle : null;
 
 	return (
-		<main className="mx-auto w-full max-w-md px-6 py-6 sm:py-20">
+		<Page className="max-w-[560px] max-sm:-mt-4">
 			<FocusedHeading>Is this you?</FocusedHeading>
-			<p className="mt-3 text-sm leading-relaxed text-muted-foreground">
-				<span className="font-medium text-foreground">{name || handle}</span>
+			<p className="mt-2 text-body">
+				<span className="font-semibold wrap-anywhere">{name || handle}</span>
 				{`, @${handle} on Curius. `}
 				<button
-					className="underline underline-offset-4 hover:text-foreground"
+					className="g-text-button min-h-6"
 					onClick={onSwitch}
 					type="button"
 				>
@@ -404,13 +437,13 @@ function Confirm({
 				</button>
 			</p>
 			{previous && (
-				<p className="mt-3 text-sm leading-relaxed text-foreground">
+				<p className="mt-2 text-body">
 					You're connected as @{previous}. Switch to @{handle}? What you've
 					imported stays.
 				</p>
 			)}
 
-			<ul className="mt-4 flex flex-wrap gap-x-5 gap-y-1 text-sm text-muted-foreground">
+			<ul className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-body text-soft">
 				<Count many="pages" one="page" value={counts.pages} />
 				{counts.highlights !== null && (
 					<Count many="highlights" one="highlight" value={counts.highlights} />
@@ -435,7 +468,7 @@ function Confirm({
 				}}
 				savesByDefault={!status.connected || (status.sendNewSaves ?? true)}
 			/>
-		</main>
+		</Page>
 	);
 }
 
@@ -478,12 +511,13 @@ function ImportForm({
 
 	return (
 		<>
-			<label className="mt-4 block text-sm" htmlFor="import-audience">
-				<span className="font-medium text-foreground">
+			<div className="mt-3.5 border-t border-rule pt-3.5">
+				<label className="g-label block" htmlFor="import-audience">
 					Who can see the pages and highlights you bring over
-				</span>
+				</label>
 				<select
-					className="mt-2 h-10 w-full rounded-lg border border-input bg-background px-3 text-sm text-foreground outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30"
+					aria-describedby="import-audience-hint"
+					className="g-field mt-2 h-11 text-base sm:max-w-64 md:text-body"
 					id="import-audience"
 					onChange={(event) => setAudience(event.target.value as Audience)}
 					value={audience}
@@ -494,17 +528,22 @@ function ImportForm({
 						</option>
 					))}
 				</select>
-			</label>
+				<p className="mt-2 text-meta text-soft" id="import-audience-hint">
+					This includes your tags and your own comments. Notes on pages stay
+					private.
+				</p>
+			</div>
 
-			<div className="mt-6 space-y-3 text-sm leading-relaxed text-muted-foreground">
+			{/* Above the switch and the button, so it's read before pressing. */}
+			<div className="mt-3.5 space-y-2 border-t border-rule pt-3.5 text-meta text-soft">
 				<p>
-					<span className="font-medium text-foreground">
+					<span className="font-semibold text-ink">
 						Gloss stays connected to your Curius until you disconnect.
 					</span>{" "}
 					Its server keeps your login session, encrypted, and never sees your
 					password. It's used only to{" "}
 					{canSave
-						? "read your library and your friends' activity, to add what you save in Gloss, and to remove highlights it added"
+						? "read your library and your friends' activity, to add what you save in Gloss and, when you ask, to remove what it added"
 						: "read your library and your friends' activity"}
 					. Disconnecting deletes it.
 				</p>
@@ -515,18 +554,12 @@ function ImportForm({
 			</div>
 
 			{canSave && (
-				<div className="mt-6 flex items-start justify-between gap-4 text-sm">
+				<div className="mt-3.5 flex items-start justify-between gap-5 border-t border-rule pt-3.5">
 					<div>
-						<label
-							className="font-medium text-foreground"
-							htmlFor="send-new-saves"
-						>
+						<label className="g-label" htmlFor="send-new-saves">
 							New saves also go to your Curius
 						</label>
-						<p
-							className="mt-1 leading-relaxed text-muted-foreground"
-							id="send-new-saves-hint"
-						>
+						<p className="mt-1 text-meta text-soft" id="send-new-saves-hint">
 							{savesArePrivate
 								? "Your saves are set to Only me, so nothing goes there unless you choose."
 								: "Anyone can see them there. You can leave Curius out of any save."}
@@ -536,7 +569,7 @@ function ImportForm({
 						aria-checked={sendNewSaves}
 						aria-describedby="send-new-saves-hint"
 						checked={sendNewSaves}
-						className="mt-0.5 size-5 shrink-0 accent-primary"
+						className="g-switch"
 						id="send-new-saves"
 						onChange={(event) => setSendNewSaves(event.target.checked)}
 						role="switch"
@@ -545,24 +578,27 @@ function ImportForm({
 				</div>
 			)}
 
-			<Button
-				className="mt-6 h-10 w-full"
-				disabled={isConnecting}
-				onClick={() => void connect()}
-			>
-				{isConnecting && <Loader className="size-4" inline />}
-				Connect and import
-			</Button>
-			<Button
-				className="mt-2 h-10 w-full"
-				disabled={isConnecting}
-				onClick={onCancel}
-				variant="ghost"
-			>
-				Cancel
-			</Button>
+			<div className="mt-4 flex gap-2 sm:mt-6">
+				<Button
+					className="flex-1 sm:flex-none"
+					disabled={isConnecting}
+					onClick={() => void connect()}
+					size="lg"
+				>
+					{isConnecting && <Loader className="size-4" inline />}
+					Connect and import
+				</Button>
+				<Button
+					disabled={isConnecting}
+					onClick={onCancel}
+					size="lg"
+					variant="ghost"
+				>
+					Cancel
+				</Button>
+			</div>
 			{!canSave && (
-				<p className="mt-4 text-sm leading-relaxed text-muted-foreground">
+				<p className="mt-3 text-meta text-soft">
 					New saves stay in Gloss. Keep using Curius for anything you want
 					there.
 				</p>
@@ -576,11 +612,7 @@ function FocusedHeading({ children }: { children: string }) {
 	const ref = useRef<HTMLHeadingElement>(null);
 	useEffect(() => ref.current?.focus(), []);
 	return (
-		<h1
-			className="text-2xl font-medium tracking-tight text-foreground outline-none"
-			ref={ref}
-			tabIndex={-1}
-		>
+		<h1 className={`${TITLE} outline-none`} ref={ref} tabIndex={-1}>
 			{children}
 		</h1>
 	);
@@ -597,7 +629,7 @@ function Count({
 }) {
 	return (
 		<li>
-			<span className="font-medium text-foreground tabular-nums">
+			<span className="font-semibold text-ink tabular-nums">
 				{value.toLocaleString()}
 			</span>{" "}
 			{value === 1 ? one : many}
@@ -609,22 +641,26 @@ function Screen({
 	title,
 	children,
 	action,
+	note,
 }: {
 	title: string;
 	children: ReactNode;
 	action?: ReactNode;
+	/** Beside the action, for what pressing it does. */
+	note?: ReactNode;
 }) {
 	return (
-		<main className="mx-auto w-full max-w-md px-6 py-16 sm:py-24">
+		<Page className="max-w-[640px]">
 			<div aria-live="polite">
-				<h1 className="text-2xl font-medium tracking-tight text-foreground">
-					{title}
-				</h1>
-				<div className="mt-3 text-sm leading-relaxed text-muted-foreground">
-					{children}
-				</div>
+				<h1 className={TITLE}>{title}</h1>
+				<div className={`mt-3 ${LEAD}`}>{children}</div>
 			</div>
-			{action && <div className="mt-6">{action}</div>}
-		</main>
+			{action && (
+				<div className="mt-7 flex flex-col items-start gap-x-5 gap-y-4 sm:flex-row">
+					<div className="shrink-0">{action}</div>
+					{note && <div className="max-w-[46ch] text-body">{note}</div>}
+				</div>
+			)}
+		</Page>
 	);
 }

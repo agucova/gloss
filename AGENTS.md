@@ -112,7 +112,7 @@ packages/
   config/       # Shared tsconfig and release-build env handling
   curius/       # Reverse-engineered Curius client (highlight import)
   dashboard/    # Shared dashboard UI components
-  fonts/        # Satoshi and Gambarino
+  fonts/        # Literata and Instrument Sans, each with its license
 
 e2e/            # Playwright: web/, extension/, cli/, fixtures/
 ```
@@ -242,8 +242,8 @@ Knowledge workers—researchers, writers, analysts—who highlight text for rete
 
 - **Primary reference**: Are.na / Cosmos—gallery-like presentation, artistic sensibility, community without noise
 - **Visual tone**: Understated, spacious, considered. Every element earns its place.
-- **Typography**: Clean sans-serif (Inter), generous line-height, restrained hierarchy
-- **Color**: Neutral base with warm pastel highlights (soft yellows, peaches, pinks) for user highlights; distinct but harmonious tones for friends' highlights
+- **Typography**: Literata for what people read, Instrument Sans for what they operate
+- **Color**: Warm paper and ink. Yellow is only for your own highlights; each friend has a color for their underlines and face. See `docs/design-system.md`
 - **Theme**: Both light and dark modes, respecting system preference with manual toggle
 - **Density**: Spacious—generous whitespace, breathing room, one thing at a time
 

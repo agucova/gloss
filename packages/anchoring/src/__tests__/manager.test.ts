@@ -76,6 +76,37 @@ describe("painting", () => {
 });
 
 describe("following the page", () => {
+	it("repaints in a new style without reporting a change", () => {
+		setDOM("<p>Drawn on another line.</p>");
+		let changes = 0;
+		create({ onChange: () => changes++ }).load([
+			highlight("a", "on another", "friend-more"),
+		]);
+		changes = 0;
+		manager.setStyle("a", "friend-1-b");
+		expect(painted("friend-more")).toEqual([]);
+		expect(painted("friend-1-b")).toEqual(["on another"]);
+		expect(changes).toBe(0);
+		manager.remove("a");
+		expect(painted("friend-1-b")).toEqual([]);
+	});
+
+	it("can emphasize some highlights in a style of their own", () => {
+		setDOM("<p>Mine and yours.</p>");
+		create().load([
+			{ ...highlight("mine", "Mine"), emphasisSuffix: "own" },
+			highlight("yours", "yours", "friend-1-a"),
+		]);
+		manager.setEmphasis("hover", "mine");
+		expect(painted("hover-own")).toEqual(["Mine"]);
+		expect(painted("hover")).toEqual([]);
+		manager.setEmphasis("hover", "yours");
+		expect(painted("hover-own")).toEqual([]);
+		expect(painted("hover")).toEqual(["yours"]);
+		manager.setEmphasis("hover", null);
+		expect(painted("hover")).toEqual([]);
+	});
+
 	it("restores a re-rendered highlight before the next frame", async () => {
 		setDOM("<main><p>Text that hydration replaces.</p></main>");
 		create().load([highlight("a", "hydration replaces")]);

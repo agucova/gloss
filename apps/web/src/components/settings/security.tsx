@@ -5,6 +5,7 @@ import { useMutation, useQuery } from "convex/react";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 
+import { SettingRow, SettingsSection } from "@/components/settings/layout";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/dialog";
 import { authClient } from "@/lib/auth-client";
@@ -12,17 +13,11 @@ import { errorMessage } from "@/lib/errors";
 
 export function SecuritySettings() {
 	return (
-		<section aria-labelledby="security-heading" className="space-y-8">
-			<h2
-				className="text-base font-medium text-foreground"
-				id="security-heading"
-			>
-				Sign-in and access
-			</h2>
+		<SettingsSection id="security" title="Security">
 			<Passkeys />
 			<Sessions />
 			<ApiKeys />
-		</section>
+		</SettingsSection>
 	);
 }
 
@@ -283,19 +278,19 @@ function AccessGroup({
 }: AccessGroupProps) {
 	return (
 		<div>
-			<div className="flex items-start justify-between gap-6">
-				<div>
-					<h3 className="text-sm text-foreground">{title}</h3>
-					<p className="text-xs text-muted-foreground">{description}</p>
-				</div>
+			<SettingRow
+				description={description}
+				inline
+				title={<h3 className="font-normal">{title}</h3>}
+			>
 				{action}
-			</div>
+			</SettingRow>
 			{failed && (
-				<p className="mt-3 text-sm text-destructive" role="alert">
+				<p className="mt-3 text-body text-bad" role="alert">
 					Couldn't load this list. Reload the page to try again.
 				</p>
 			)}
-			<ul className="mt-2 divide-y divide-border/60">{children}</ul>
+			<ul className="mt-2 divide-y divide-rule">{children}</ul>
 		</div>
 	);
 }
@@ -311,8 +306,8 @@ function AccessRow({ title, detail, removeLabel, onRemove }: AccessRowProps) {
 	return (
 		<li className="flex min-h-12 items-center justify-between gap-4 py-2">
 			<div className="min-w-0">
-				<p className="truncate text-sm text-foreground">{title}</p>
-				<p className="text-xs text-muted-foreground">{detail}</p>
+				<p className="truncate text-body">{title}</p>
+				<p className="g-details">{detail}</p>
 			</div>
 			{onRemove && (
 				<Button

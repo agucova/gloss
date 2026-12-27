@@ -20,6 +20,7 @@ import {
 	sharedCuriusId,
 } from "./lib/curiusCopy";
 import {
+	findLeftover,
 	removeHighlightCopy,
 	sendsNewSaves,
 	syncHighlight,
@@ -27,12 +28,17 @@ import {
 import { publicUser } from "./lib/friends";
 import { findInBucket, findOnPage } from "./lib/highlightLookup";
 import { keepHighlight, keepPage } from "./lib/imports";
-import { assertMaxLength, clampLimit, LIMITS, truncate } from "./lib/limits";
+import { assertMaxLength, LIMITS, truncate } from "./lib/limits";
 import { assertWithinLimit } from "./lib/ratelimit";
 import { savedTime } from "./lib/recency";
 import { findCreated, rememberCreated } from "./lib/retries";
 import { bumpCounts, isUntouchedImport } from "./lib/stats";
-import { extractDomain, hashUrl, parseBucket, parseWebUrl } from "./lib/url";
+import {
+	hashUrl,
+	highlightSearchContent,
+	parseBucket,
+	parseWebUrl,
+} from "./lib/url";
 import { selectorValidator, visibilityValidator } from "./lib/validators";
 
 const newestFirst = (highlights: Doc<"highlights">[]) =>
@@ -142,7 +148,7 @@ export const create = mutation({
 			text: args.text,
 			title: truncate(args.title?.trim(), LIMITS.title) || undefined,
 			visibility,
-			searchContent: `${args.text} ${extractDomain(url)}`,
+			searchContent: highlightSearchContent({ ...args, url }),
 			savedAt: Date.now(),
 			toCurius: toCurius || undefined,
 		});
@@ -155,30 +161,14 @@ export const create = mutation({
 });
 
 /**
- * List public highlights for the landing gallery. No auth required.
- * Returns the most recent `limit` highlights with visibility === "public",
- * hydrated with author name + image, enriched with the page domain.
+ * Once filled the landing page with strangers' highlights, which nobody
+ * moderates. Empty now, and kept only for web pages opened before this
+ * release, which fail without it. Remove in the next one.
  */
 export const listPublic = query({
 	args: { limit: v.optional(v.number()) },
-	handler: async (ctx, args) => {
-		const rows = await ctx.db
-			.query("highlights")
-			.withIndex("by_visibility_savedAt", (q) => q.eq("visibility", "public"))
-			.order("desc")
-			.take(clampLimit(args.limit, 12, 50));
-		const hydrated = await hydrateHighlights(ctx, rows);
-		return Promise.all(
-			hydrated.map(async (h, i) => {
-				const row = rows[i];
-				return {
-					...h,
-					title: row && (await pageTitle(ctx, row, "stranger")),
-					domain: extractDomain(h.url),
-				};
-			})
-		);
-	},
+	returns: v.array(v.any()),
+	handler: () => [],
 });
 
 /**
@@ -280,7 +270,10 @@ export const remove = mutation({
 			[existing.visibility]: -1,
 			importedHighlights: isUntouchedImport(existing) ? -1 : 0,
 		});
-		return { success: true };
+		const { userId, urlHash } = existing;
+		// Its page may stay on Curius; `curius.removeCopy` takes this.
+		const leftOnCurius = await findLeftover(ctx, userId, urlHash);
+		return { success: true, leftOnCurius };
 	},
 });
 

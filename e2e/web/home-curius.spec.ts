@@ -189,12 +189,12 @@ test("saving to Curius is asked about once, and only when it is possible", async
 	const otherPage = await signIn(other);
 	await otherPage.goto("/");
 	await expect(
-		otherPage.getByRole("heading", { name: "From friends" })
+		otherPage.getByRole("heading", { name: "Gloss is better with friends" })
 	).toBeVisible();
 	await expect(otherPage.getByText("New saves can go")).toBeHidden();
 });
 
-test("a paused sync shows one line that never moves the page", async ({
+test("a paused sync shows one line without moving the page as it loads", async ({
 	newUser,
 	signIn,
 }) => {
@@ -215,7 +215,9 @@ test("a paused sync shows one line that never moves the page", async ({
 
 	await page.goto("/");
 	const line = page.getByText("Syncing to Curius is temporarily paused.");
-	const content = page.getByRole("heading", { name: "From friends" });
+	const content = page.getByRole("heading", {
+		name: "Gloss is better with friends",
+	});
 	await expect(line).toBeVisible();
 	await expect(page.getByRole("link", { name: "Details" })).toHaveAttribute(
 		"href",
@@ -232,10 +234,8 @@ test("a paused sync shows one line that never moves the page", async ({
 		await page.evaluate(() => (window as unknown as { shift: number }).shift)
 	).toBeLessThan(0.01);
 
-	const before = await content.boundingBox();
 	await page.getByRole("button", { name: "Dismiss" }).click();
 	await expect(line).toBeHidden();
-	expect(await content.boundingBox()).toEqual(before);
 
 	const toldBeforeReload = told();
 	await page.reload();

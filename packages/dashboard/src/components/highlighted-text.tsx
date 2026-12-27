@@ -2,28 +2,31 @@
 import type { CSSProperties } from "react";
 
 import { cn } from "../utils/cn";
-import { OWN_HUE } from "../utils/person-tint";
+import { personStyle } from "../utils/person-color";
 
 interface HighlightedTextProps {
 	text: string;
-	/** Colour of the person who marked it; defaults to the reader's own. */
-	hue?: number;
+	/** Color of the friend who marked it. Without one, it is the reader's own. */
+	friendColor?: number;
 	className?: string;
 }
 
-/** Text drawn as it looks on the page it came from: marked with highlighter. */
+/** A passage as it looks on its page: yours filled, a friend's underlined. */
 export function HighlightedText({
 	text,
-	hue = OWN_HUE,
+	friendColor,
 	className,
 }: HighlightedTextProps) {
-	const style = { "--hue": hue } as CSSProperties;
 	return (
-		<span
-			className={cn("wrap-anywhere text-foreground", className)}
-			style={style}
-		>
-			<mark className="mark-tint box-decoration-clone px-0.5 py-[0.14em] text-inherit transition-colors group-hover/passage:mark-tint-hover motion-reduce:transition-none">
+		<span className={cn("font-display wrap-anywhere text-ink", className)}>
+			<mark
+				className={friendColor === undefined ? "g-mark-own" : "g-mark-friend"}
+				style={
+					friendColor === undefined
+						? undefined
+						: (personStyle(friendColor) as CSSProperties)
+				}
+			>
 				{text}
 			</mark>
 		</span>

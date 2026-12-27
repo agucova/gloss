@@ -22,7 +22,10 @@ export type Visibility = Doc<"highlights">["visibility"];
 export type Viewer = "owner" | "friend" | "stranger";
 type Owner = Pick<
 	Doc<"users">,
-	"bookmarksVisibility" | "olderBookmarksVisibility" | "profileVisibility"
+	| "bookmarksVisibility"
+	| "olderBookmarksVisibility"
+	| "profileVisibility"
+	| "banned"
 >;
 
 const SEEN_BY: Record<Viewer, readonly Visibility[]> = {
@@ -31,7 +34,19 @@ const SEEN_BY: Record<Viewer, readonly Visibility[]> = {
 	stranger: ["public"],
 };
 
-/** The audience of the user's rows that have none of their own. */
+/** Whether one audience includes people the other leaves out. */
+export function isWider(one: Visibility, other: Visibility): boolean {
+	const order = SEEN_BY.owner;
+	return order.indexOf(one) > order.indexOf(other);
+}
+
+/** Who sees new pages of someone who never chose. */
+export const DEFAULT_AUDIENCE: Visibility = "friends";
+
+/**
+ * The audience of the user's rows that have none of their own. Without a
+ * setting that is "public", as it was when those rows were saved.
+ */
 export function fallbackVisibility(owner: Owner): Visibility {
 	return (
 		owner.olderBookmarksVisibility ?? owner.bookmarksVisibility ?? "public"
@@ -45,6 +60,14 @@ export function bookmarkVisibility(
 	return bookmark.visibility ?? (owner ? fallbackVisibility(owner) : "private");
 }
 
+/** Who sees a bookmark once any hold on it is over. */
+export function intendedVisibility(
+	bookmark: Pick<Doc<"bookmarks">, "visibility" | "held">,
+	owner: Owner | null
+): Visibility {
+	return bookmark.held?.visibility ?? bookmarkVisibility(bookmark, owner);
+}
+
 /**
  * The stored `visibility` values this viewer may see. Undefined stands for
  * rows without one.
@@ -54,6 +77,7 @@ export function visibleLevels(
 	viewer: Viewer
 ): (Visibility | undefined)[] {
 	const seen = SEEN_BY[viewer];
+	if (owner.banned && viewer !== "owner") return [];
 	if (!seen.includes(owner.profileVisibility ?? "public")) return [];
 	return seen.includes(fallbackVisibility(owner))
 		? [...seen, undefined]

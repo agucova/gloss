@@ -4,6 +4,8 @@ import { useAction, useMutation, useQuery } from "convex/react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
+import { AccountRemovalWarning } from "@/components/settings/curius-removals";
+import { SettingRow, SettingsSection } from "@/components/settings/layout";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -17,22 +19,12 @@ export function AccountSettings() {
 	if (!me) return null;
 
 	return (
-		<section aria-labelledby="account-heading" className="space-y-5">
-			<div>
-				<h2
-					className="text-base font-medium text-foreground"
-					id="account-heading"
-				>
-					Account
-				</h2>
-				<p className="mt-1 text-sm break-words text-muted-foreground">
-					Signed in as {me.email}
-				</p>
-			</div>
+		<SettingsSection id="account" title="You">
+			<p className="text-body break-words">Signed in as {me.email}</p>
 			<UsernameForm current={me.username ?? ""} key={me.username} />
 			<ExportRow />
 			<DeleteRow username={me.username ?? ""} />
-		</section>
+		</SettingsSection>
 	);
 }
 
@@ -83,10 +75,10 @@ function UsernameForm({ current }: { current: string }) {
 				}
 			}}
 		>
-			<label className="text-sm text-foreground" htmlFor="username">
+			<label className="text-body" htmlFor="username">
 				Username
 			</label>
-			<div className="mt-1.5 flex gap-2">
+			<div className="mt-1.5 flex max-w-md gap-2">
 				<Input
 					aria-describedby="username-hint"
 					aria-invalid={changed && (!valid || answer?.available === false)}
@@ -105,11 +97,7 @@ function UsernameForm({ current }: { current: string }) {
 					Change
 				</Button>
 			</div>
-			<p
-				aria-live="polite"
-				className="mt-1.5 text-xs text-muted-foreground"
-				id="username-hint"
-			>
+			<p aria-live="polite" className="g-details mt-1.5" id="username-hint">
 				{hint}
 			</p>
 		</form>
@@ -141,17 +129,15 @@ function ExportRow() {
 	}
 
 	return (
-		<div className="flex items-center justify-between gap-6">
-			<div>
-				<p className="text-sm text-foreground">Your data</p>
-				<p className="text-xs text-muted-foreground">
-					Everything you've saved, highlighted and written, as a JSON file.
-				</p>
-			</div>
+		<SettingRow
+			description="Everything you've saved, highlighted and written, as a JSON file."
+			inline
+			title="Your data"
+		>
 			<Button disabled={busy} onClick={download} variant="outline">
 				{busy ? "Preparing…" : "Export"}
 			</Button>
-		</div>
+		</SettingRow>
 	);
 }
 
@@ -178,13 +164,11 @@ function DeleteRow({ username }: { username: string }) {
 	}
 
 	return (
-		<div className="flex items-center justify-between gap-6">
-			<div>
-				<p className="text-sm text-foreground">Leave Gloss</p>
-				<p className="text-xs text-muted-foreground">
-					Removes your highlights, bookmarks, comments and friendships.
-				</p>
-			</div>
+		<SettingRow
+			description="Removes your highlights, saved pages, comments and friendships."
+			inline
+			title="Leave Gloss"
+		>
 			<Button
 				onClick={() => {
 					setTyped("");
@@ -197,7 +181,14 @@ function DeleteRow({ username }: { username: string }) {
 			<ConfirmDialog
 				canConfirm={typed.trim().toLowerCase() === expected}
 				confirmLabel="Delete account"
-				description="This removes everything you've made in Gloss, for you and your friends. It can't be undone, so export your data first if you want a copy."
+				description={
+					<>
+						This removes everything you've made in Gloss, for you and your
+						friends. It can't be undone, so export your data first if you want a
+						copy.
+						<AccountRemovalWarning />
+					</>
+				}
 				onConfirm={confirm}
 				onOpenChange={setOpen}
 				open={open}
@@ -216,6 +207,6 @@ function DeleteRow({ username }: { username: string }) {
 					value={typed}
 				/>
 			</ConfirmDialog>
-		</div>
+		</SettingRow>
 	);
 }

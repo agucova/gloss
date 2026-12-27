@@ -5,6 +5,7 @@ import { Globe } from "lucide-react";
 import { useMemo } from "react";
 import Markdown from "react-markdown";
 
+import { TITLE } from "@/components/page";
 import {
 	type Relationship,
 	RelationshipActions,
@@ -103,52 +104,67 @@ export function ProfileHeader({
 		}
 	}, [profile.website]);
 
+	const counts: [number, string, string][] = [
+		[profile.highlightCount, "highlight", "highlights"],
+		[profile.friendCount, "friend", "friends"],
+	];
+	if (profile.canViewBookmarks) {
+		counts.splice(1, 0, [profile.bookmarkCount, "saved page", "saved pages"]);
+	}
+
+	const shownCounts = counts
+		.filter(([value]) => value > 0)
+		.map(([value, one, many]) => countOf(value, one, many))
+		.join(", ");
+
 	return (
-		<div className="space-y-5 md:sticky md:top-8 md:self-start">
-			<div className="flex items-center gap-4 md:block">
-				<Avatar image={profile.image} name={profile.name} size="lg" />
-				<div className="min-w-0 md:mt-4">
-					<h1 className="text-xl font-medium break-words text-foreground">
-						{profile.name}
-					</h1>
+		<header>
+			<div className="flex flex-wrap items-center gap-x-6 gap-y-5">
+				<Avatar
+					image={profile.image}
+					name={profile.name}
+					personId={profile.isOwnProfile ? "you" : profile._id}
+					size="lg"
+				/>
+				<div className="min-w-0 flex-1 basis-52">
+					<h1 className={TITLE}>{profile.name}</h1>
 					{profile.username && (
-						<p className="truncate text-sm text-muted-foreground">
+						<p className="mt-0.5 truncate text-body text-soft">
 							@{profile.username}
 						</p>
 					)}
 				</div>
+				<div className="shrink-0">
+					{profile.isOwnProfile ? (
+						<Button onClick={onEdit} size="lg" variant="outline">
+							Edit profile
+						</Button>
+					) : isSignedIn ? (
+						<RelationshipActions
+							friendshipId={profile.friendshipId}
+							isMain
+							name={profile.name}
+							relationship={profile.relationship}
+							userId={profile._id}
+						/>
+					) : (
+						<Link
+							className={buttonVariants({ size: "lg" })}
+							search={{ returnTo: `/u/${profile.username}` }}
+							to="/login"
+						>
+							Sign in to add friend
+						</Link>
+					)}
+				</div>
 			</div>
 
-			{profile.isOwnProfile ? (
-				<Button onClick={onEdit} size="sm" variant="outline">
-					Edit profile
-				</Button>
-			) : isSignedIn ? (
-				<div className="space-y-2">
-					{profile.relationship === "incoming" && (
-						<p className="text-sm text-muted-foreground">
-							Wants to be friends with you.
-						</p>
-					)}
-					<RelationshipActions
-						friendshipId={profile.friendshipId}
-						name={profile.name}
-						relationship={profile.relationship}
-						userId={profile._id}
-					/>
-				</div>
-			) : (
-				<Link
-					className={buttonVariants({ size: "sm" })}
-					search={{ returnTo: `/u/${profile.username}` }}
-					to="/login"
-				>
-					Sign in to add friend
-				</Link>
+			{profile.relationship === "incoming" && (
+				<p className="mt-4 text-body">Wants to be friends with you.</p>
 			)}
 
 			{profile.bio && (
-				<div className="max-w-none text-sm leading-relaxed break-words text-muted-foreground [&_a]:text-foreground [&_a]:underline [&_a]:underline-offset-2 [&_p]:m-0 [&_p+p]:mt-2 [&_strong]:text-foreground">
+				<div className="mt-5 max-w-[60ch] text-body wrap-anywhere [&_a]:text-act [&_a]:underline [&_a]:underline-offset-[3px] [&_p+p]:mt-2">
 					<Markdown
 						allowedElements={["p", "strong", "em", "a", "br"]}
 						components={MARKDOWN_COMPONENTS}
@@ -158,39 +174,36 @@ export function ProfileHeader({
 				</div>
 			)}
 
-			<div className="space-y-2 empty:hidden">
+			<div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2 text-meta text-soft empty:hidden">
+				{shownCounts && <span>{shownCounts}</span>}
 				{websiteLink && (
 					<SocialLink
 						href={websiteLink.href}
-						icon={<Globe className="h-4 w-4" />}
+						icon={<Globe aria-hidden="true" className="size-3.5" />}
 						label={websiteLink.label}
 					/>
 				)}
 				{profile.twitterHandle && (
 					<SocialLink
 						href={`https://x.com/${profile.twitterHandle}`}
-						icon={<Twitter className="h-4 w-4" />}
+						icon={<Twitter className="size-3.5" />}
 						label={`@${profile.twitterHandle}`}
 					/>
 				)}
 				{profile.githubHandle && (
 					<SocialLink
 						href={`https://github.com/${profile.githubHandle}`}
-						icon={<Github className="h-4 w-4" />}
+						icon={<Github className="size-3.5" />}
 						label={profile.githubHandle}
 					/>
 				)}
 			</div>
-
-			<dl className="flex gap-6 border-t border-border pt-4">
-				<Stat label="highlights" value={profile.highlightCount} />
-				{profile.canViewBookmarks && (
-					<Stat label="bookmarks" value={profile.bookmarkCount} />
-				)}
-				<Stat label="friends" value={profile.friendCount} />
-			</dl>
-		</div>
+		</header>
 	);
+}
+
+function countOf(value: number, one: string, many: string): string {
+	return `${value.toLocaleString()} ${value === 1 ? one : many}`;
 }
 
 interface SocialLinkProps {
@@ -202,29 +215,13 @@ interface SocialLinkProps {
 function SocialLink({ href, icon, label }: SocialLinkProps) {
 	return (
 		<a
-			className="flex items-center gap-2 text-sm text-muted-foreground transition-colors hover:text-foreground"
+			className="inline-flex min-h-6 max-w-full items-center gap-1.5 underline-offset-[3px] hover:text-ink hover:underline"
 			href={href}
 			rel="noopener noreferrer"
 			target="_blank"
 		>
 			{icon}
-			<span>{label}</span>
+			<span className="truncate">{label}</span>
 		</a>
-	);
-}
-
-interface StatProps {
-	value: number;
-	label: string;
-}
-
-function Stat({ value, label }: StatProps) {
-	return (
-		<div className="flex flex-col-reverse">
-			<dt className="text-xs text-muted-foreground">{label}</dt>
-			<dd className="text-sm font-medium text-foreground tabular-nums">
-				{value}
-			</dd>
-		</div>
 	);
 }

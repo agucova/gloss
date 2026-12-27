@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button";
 const BACKDROP =
 	"fixed inset-0 z-50 bg-black/40 transition-opacity duration-150 data-ending-style:opacity-0 data-starting-style:opacity-0 motion-reduce:transition-none";
 const POPUP =
-	"fixed top-1/2 left-1/2 z-50 max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-xl border border-border bg-background p-6 shadow-lg transition-[opacity,scale] duration-150 outline-none data-ending-style:scale-[0.98] data-ending-style:opacity-0 data-starting-style:scale-[0.98] data-starting-style:opacity-0 motion-reduce:transition-none";
+	"fixed top-1/2 left-1/2 z-50 max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-xl border border-edge bg-lift p-6 shadow-(--shadow) transition-[opacity,scale] duration-150 outline-none data-ending-style:scale-[0.98] data-ending-style:opacity-0 data-starting-style:scale-[0.98] data-starting-style:opacity-0 motion-reduce:transition-none";
 
 interface DialogProps {
 	open: boolean;
@@ -26,7 +26,7 @@ export function Dialog({ open, onOpenChange, title, children }: DialogProps) {
 				<DialogPrimitive.Backdrop className={BACKDROP} />
 				<DialogPrimitive.Popup className={POPUP}>
 					<div className="mb-6 flex items-center justify-between">
-						<DialogPrimitive.Title className="text-base font-medium text-foreground">
+						<DialogPrimitive.Title className="g-dialog-title text-foreground">
 							{title}
 						</DialogPrimitive.Title>
 						<DialogPrimitive.Close
@@ -51,6 +51,8 @@ interface ConfirmDialogProps {
 	title: string;
 	description: ReactNode;
 	confirmLabel: string;
+	/** `bad` for deleting something. */
+	tone?: "main" | "bad";
 	/** Keeps the confirm button disabled until the caller is satisfied. */
 	canConfirm?: boolean;
 	/** Resolves to close the dialog; report failures and return `false` to keep it open. */
@@ -64,6 +66,7 @@ export function ConfirmDialog({
 	title,
 	description,
 	confirmLabel,
+	tone = "bad",
 	canConfirm = true,
 	onConfirm,
 	children,
@@ -92,7 +95,7 @@ export function ConfirmDialog({
 							if (canConfirm && !busy) void confirm();
 						}}
 					>
-						<AlertDialog.Title className="text-base font-medium text-foreground">
+						<AlertDialog.Title className="g-dialog-title text-foreground">
 							{title}
 						</AlertDialog.Title>
 						<AlertDialog.Description className="mt-2 text-sm leading-relaxed text-muted-foreground">
@@ -109,7 +112,7 @@ export function ConfirmDialog({
 							<Button
 								disabled={!canConfirm || busy}
 								type="submit"
-								variant="destructive"
+								variant={tone === "bad" ? "destructive" : "default"}
 							>
 								{confirmLabel}
 							</Button>

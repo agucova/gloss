@@ -1,3 +1,6 @@
+/** An invented friend, for the landing page only. */
+export const FRIEND = { name: "Ines", color: 0 };
+
 export interface DemoHighlight {
 	id: string;
 	start: number;

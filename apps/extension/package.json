@@ -20,6 +20,7 @@
 		"@gloss/anchoring": "workspace:*",
 		"@gloss/curius": "workspace:*",
 		"@gloss/dashboard": "workspace:*",
+		"@gloss/fonts": "workspace:*",
 		"better-auth": "catalog:",
 		"clsx": "^2.1.1",
 		"convex": "^1.52.0",

@@ -1,6 +1,8 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 
+import { loadBanned } from "./banned";
+
 export type Relationship =
 	| "self"
 	| "friends"
@@ -9,7 +11,7 @@ export type Relationship =
 	| "none";
 
 /**
- * Get all accepted friend IDs for a user.
+ * Get all accepted friend IDs for a user, except banned ones.
  */
 export async function getFriendIds(
 	ctx: QueryCtx | MutationCtx,
@@ -31,12 +33,12 @@ export async function getFriendIds(
 	]);
 
 	// A pair can have a row in each direction, so dedupe.
-	return [
-		...new Set([
-			...asRequester.map((f) => f.addresseeId),
-			...asAddressee.map((f) => f.requesterId),
-		]),
-	];
+	const ids = new Set([
+		...asRequester.map((f) => f.addresseeId),
+		...asAddressee.map((f) => f.requesterId),
+	]);
+	const banned = await loadBanned(ctx);
+	return [...ids].filter((id) => !banned.has(id));
 }
 
 function rowsFrom(
@@ -68,7 +70,7 @@ export async function getFriendshipRows(
 }
 
 /**
- * Check if two users are friends.
+ * Check if two users are friends, and neither is banned.
  */
 export async function areFriends(
 	ctx: QueryCtx | MutationCtx,
@@ -76,7 +78,9 @@ export async function areFriends(
 	userId2: Id<"users">
 ): Promise<boolean> {
 	const rows = await getFriendshipRows(ctx, userId1, userId2);
-	return rows.some((f) => f.status === "accepted");
+	if (!rows.some((f) => f.status === "accepted")) return false;
+	const banned = await loadBanned(ctx);
+	return !banned.has(userId1) && !banned.has(userId2);
 }
 
 /**

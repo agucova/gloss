@@ -13,7 +13,9 @@ import { bookmarkVisibility } from "./lib/audience";
 import { assertWithinLimit } from "./lib/ratelimit";
 import { savedTime } from "./lib/recency";
 import { forgetOldCreates } from "./lib/retries";
+import { forgetOldUndos } from "./lib/tagEdits";
 import { getBookmarkTags } from "./lib/tags";
+import { forgetOldUnread } from "./lib/unread";
 
 /** Erase a closed account, rescheduling itself until nothing is left. */
 export const purge = internalMutation({
@@ -26,11 +28,16 @@ export const purge = internalMutation({
 	},
 });
 
-/** Forget the ids of long finished requests. Runs daily. */
+/** Forget what has served its purpose. Runs daily. */
 export const forgetOldCreateIds = internalMutation({
 	args: {},
 	handler: async (ctx) => {
-		if (await forgetOldCreates(ctx)) {
+		const more = [
+			await forgetOldCreates(ctx),
+			await forgetOldUnread(ctx),
+			await forgetOldUndos(ctx),
+		];
+		if (more.includes(true)) {
 			await ctx.scheduler.runAfter(0, internal.account.forgetOldCreateIds, {});
 		}
 	},
@@ -213,7 +220,7 @@ export const exportPage = internalQuery({
 					highlightId: c.highlightId,
 					replyTo: c.parentId,
 					content: c.content,
-					createdAt: iso(c._creationTime),
+					createdAt: iso(savedTime(c)),
 				})),
 			cursor: next(result),
 		};

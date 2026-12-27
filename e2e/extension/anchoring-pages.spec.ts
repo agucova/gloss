@@ -446,8 +446,8 @@ test("works under the strictest content security policy", async ({
 		);
 	expect(color).not.toBe("rgba(0, 0, 0, 0)");
 	const panel = await openHighlight(page, text);
-	await panel.getByRole("textbox", { name: "Write a note" }).fill("Noted.");
-	await page.keyboard.press("Enter");
+	await panel.getByRole("textbox", { name: "Write a comment" }).fill("Noted.");
+	await page.keyboard.press("ControlOrMeta+Enter");
 	await expect(panel.getByRole("article")).toContainText("Noted.");
 	expect(violations).toEqual([]);
 });
@@ -466,9 +466,9 @@ test("the page's styles and shortcuts do not reach the interface", async ({
 			const { fontSize, textTransform, filter } = getComputedStyle(element);
 			return { fontSize, textTransform, filter };
 		})
-	).toEqual({ fontSize: "13px", textTransform: "none", filter: "none" });
+	).toEqual({ fontSize: "14.5px", textTransform: "none", filter: "none" });
 
-	await panel.getByRole("textbox", { name: "Write a note" }).click();
+	await panel.getByRole("textbox", { name: "Write a comment" }).click();
 	await page.keyboard.type("typed freely");
 	await expect(panel.getByRole("textbox")).toHaveValue("typed freely");
 	expect(

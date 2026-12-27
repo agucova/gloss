@@ -29,12 +29,25 @@ export interface CuriusBookmark {
 	note?: string;
 	toRead?: boolean;
 	favorite?: boolean;
+	createdAt?: string;
 	/** Null marks one that was deleted. */
 	highlights?: (string | null)[];
+	tags?: string[];
+	/** Positions in `highlights` that someone else commented on. */
+	commented?: number[];
+	/** The user's own comments, by position in `highlights`. */
+	comments?: {
+		on: number;
+		text: string;
+		createdAt?: string;
+		/** Index in this list of the comment it answers. */
+		replyTo?: number;
+	}[];
 }
 
 export interface CuriusSetup {
-	savingToCurius?: boolean;
+	/** Whether saves may be sent. "paused" is the emergency stop. */
+	savingToCurius?: boolean | "paused";
 	/** Overrides of TIMINGS in convex/lib/curiusSync.ts, in milliseconds. */
 	timings?: Record<string, number>;
 	account?: { id: string; name: string; handle: string };
@@ -97,13 +110,21 @@ export function beginConnect(user: TestUser) {
 /** Connect without the interface, and wait for the import to finish. */
 export async function connectCurius(
 	user: TestUser,
-	{ sendNewSaves, ...setup }: CuriusSetup & { sendNewSaves?: boolean } = {}
+	{
+		sendNewSaves,
+		visibility = "friends",
+		...setup
+	}: CuriusSetup & {
+		sendNewSaves?: boolean;
+		/** Who sees what is imported. */
+		visibility?: "private" | "friends" | "public";
+	} = {}
 ): Promise<void> {
 	await curius(user, { account: curiusAccount(user), ...setup });
 	const result = await beginConnect(user);
 	if ("error" in result) throw new Error(`Couldn't connect: ${result.error}`);
 	await user.client.mutation(api.curius.confirmConnect, {
-		visibility: "friends",
+		visibility,
 		sendNewSaves,
 	});
 	await importFinished(user);

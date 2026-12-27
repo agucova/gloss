@@ -14,6 +14,7 @@ import {
 	connectCurius,
 	curius,
 	curiusAccount,
+	type CuriusBookmark,
 	type CuriusSetup,
 	importFinished,
 } from "../fixtures/curius";
@@ -159,7 +160,7 @@ test("importing as Only me keeps pages and highlights private", async ({
 	);
 });
 
-test("15: deleting a page never asks Curius, and says it is still there", async ({
+test("15: a deleted page stays on Curius until it is removed there", async ({
 	newUser,
 	signIn,
 }) => {
@@ -169,9 +170,11 @@ test("15: deleting a page never asks Curius, and says it is still there", async 
 	await expect.poll(() => writes(ada)).toHaveLength(1);
 	const library = await signIn(ada);
 	await library.goto("/library");
-	const saved = library.getByText("Sent page");
-	await saved.hover();
-	await library.getByRole("button", { name: "More actions" }).click();
+	await library.getByText("Sent page").hover();
+	await library.getByRole("button", { name: "More", exact: true }).click();
+	await expect(
+		library.getByRole("menuitem", { name: /delete.*curius/i })
+	).toHaveCount(0);
 	await library.getByRole("menuitem", { name: "Delete", exact: true }).click();
 	await expect(library.getByText(/still on Curius/)).toBeVisible();
 	await expect
@@ -181,6 +184,105 @@ test("15: deleting a page never asks Curius, and says it is still there", async 
 		`bookmark.create ${page("a")}`,
 		CONTROL,
 	]);
+
+	await library.getByRole("button", { name: "Remove it there" }).click();
+	await expect
+		.poll(async () => (await curius(ada)).library.map(({ url }) => url))
+		.toEqual([page("control")]);
+});
+
+/** What someone can add on Curius to a page that Gloss put there. */
+const ADDED_THERE: Record<string, Partial<CuriusBookmark>> = {
+	"a note": { note: "Mine" },
+	"a tag": { tags: ["mine"] },
+	"a highlight": { highlights: ["Marked on Curius"] },
+	"a favorite": { favorite: true },
+	"a place in read later": { toRead: true },
+};
+for (const [name, addition] of Object.entries(ADDED_THERE)) {
+	test(`15: a page given ${name} on Curius is never removed`, async ({
+		newUser,
+	}) => {
+		const ada = await newUser("Ada");
+		await connectSaving(ada);
+		const { _id: bookmarkId } = await shareBookmark(ada, {
+			url: page("a"),
+			title: "Sent page",
+		});
+		await expect.poll(() => writes(ada)).toHaveLength(1);
+		const [sent] = (await curius(ada)).library;
+		if (!sent) throw new Error("The page was not sent");
+		await curius(ada, { library: [{ ...sent, ...addition }] });
+
+		await ada.client.mutation(api.curius.removeCopy, { bookmarkId });
+		await writesUpToControl(ada);
+		const state = await curius(ada);
+		expect(state.writes.map(({ procedure }) => procedure)).not.toContain(
+			"bookmark.delete"
+		);
+		expect(state.library[0]).toMatchObject(addition);
+	});
+}
+
+test("15: a page that Gloss didn't put on Curius can't be removed", async ({
+	newUser,
+}) => {
+	const ada = await newUser("Ada");
+	await connectSaving(ada, {
+		library: [{ url: page("imported"), title: "Imported" }],
+	});
+	// Saved on Curius since, and then again in Gloss.
+	const { library } = await curius(ada);
+	await curius(ada, {
+		library: [...library, { url: page("there"), title: "There first" }],
+	});
+	const there = await shareBookmark(ada, {
+		url: page("there"),
+		title: "There first",
+	});
+	await expect
+		.poll(
+			async () =>
+				(
+					await ada.client.query(api.bookmarks.checkUrl, {
+						url: page("there"),
+					})
+				)?.curius
+		)
+		.toEqual({ state: "sent", createdByGloss: false });
+	const imported = await ada.client.query(api.bookmarks.checkUrl, {
+		url: page("imported"),
+	});
+	if (!imported) throw new Error("Nothing was imported");
+	for (const { _id: bookmarkId, urlHash } of [there, imported]) {
+		for (const copy of [{ bookmarkId }, { urlHash }]) {
+			await expect(
+				ada.client.mutation(api.curius.removeCopy, copy)
+			).rejects.toThrow();
+		}
+	}
+	expect(await writesUpToControl(ada)).toEqual([CONTROL]);
+});
+
+test('an "Only me" page says so when a highlight keeps it on Curius', async ({
+	newUser,
+	signIn,
+}) => {
+	const ada = await newUser("Ada");
+	await connectSaving(ada);
+	await shareHighlight(ada, page("a"), "Sent line", "public");
+	await expect.poll(() => writes(ada)).toHaveLength(1);
+	await ada.client.mutation(api.bookmarks.create, {
+		url: page("a"),
+		title: "Private page",
+		visibility: "private",
+	});
+	const library = await signIn(ada);
+	await library.goto("/library");
+	const row = library
+		.getByRole("article")
+		.filter({ has: library.getByRole("link", { name: "Private page" }) });
+	await expect(row.getByText("Still on Curius")).toBeVisible();
 });
 
 test("tags and notes stay in Gloss", async ({ newUser }) => {
@@ -737,7 +839,11 @@ test("two friends who share a name are not taken for one person", async ({
 		.toBe(1);
 	const home = await signIn(ada);
 	await home.goto("/");
-	await expect(home.getByText("Said by Bob on Gloss")).toHaveCount(2);
+	// One passage, with both of them named on it.
+	await expect(home.getByText("Said by Bob on Gloss")).toHaveCount(1);
+	await expect(
+		home.getByText(`${bob.name} and ${bob.name} marked this`)
+	).toBeVisible();
 	expect(await userId(bob)).toBeTruthy();
 });
 
@@ -769,4 +875,97 @@ test("a friend with a verified Curius account is one person", async ({
 	for (const link of await home.getByRole("link", { name: bob.name }).all()) {
 		await expect(link).toHaveAttribute("href", `/u/${bob.username}`);
 	}
+});
+
+test("15: removing what is still waiting means it is never sent", async ({
+	newUser,
+}) => {
+	const ada = await newUser("Ada");
+	await connectSaving(ada, { timings: { graceMs: 4000 } });
+	const highlight = await shareHighlight(ada, page("a"), "Waiting", "public");
+	const saved = await shareBookmark(ada, { url: page("b"), title: "Waiting" });
+	await ada.client.mutation(api.curius.removeCopy, {
+		highlightId: highlight._id,
+	});
+	await ada.client.mutation(api.curius.removeCopy, { bookmarkId: saved._id });
+	expect(await writesUpToControl(ada)).toEqual([CONTROL]);
+});
+
+test("15: removals still go out during a pause and after turning sending off", async ({
+	newUser,
+}) => {
+	const ada = await newUser("Ada");
+	await connectSaving(ada);
+	const [first, second] = [
+		await shareHighlight(ada, page("a"), "First", "public"),
+		await shareHighlight(ada, page("b"), "Second", "public"),
+	];
+	await expect.poll(() => writes(ada)).toHaveLength(2);
+	const left = async () =>
+		(await curius(ada)).library.flatMap(({ highlights = [] }) =>
+			highlights.filter((text) => text !== null)
+		);
+
+	await curius(ada, { savingToCurius: "paused" });
+	await shareHighlight(ada, page("c"), "Held by the pause", "public");
+	await ada.client.mutation(api.curius.removeCopy, { highlightId: first._id });
+	await expect.poll(left).toEqual(["Second"]);
+
+	await ada.client.mutation(api.curius.removeCopy, { highlightId: second._id });
+	await ada.client.mutation(api.curius.setSendNewSaves, { on: false });
+	await expect.poll(left).toEqual([]);
+	expect(await writes(ada)).not.toContain(
+		"highlight.saveSnippet Held by the pause"
+	);
+});
+
+for (const [name, failWith] of [
+	["Curius can't be reached", 503],
+	["the login has ended", 401],
+] as const) {
+	test(`20: a removal asked for while ${name} goes out afterwards`, async ({
+		newUser,
+	}) => {
+		const ada = await newUser("Ada");
+		await connectSaving(ada, { timings: { graceMs: 0, loginRecheckMs: 500 } });
+		const { _id } = await shareHighlight(ada, page("a"), "Sent", "public");
+		await expect.poll(() => writes(ada)).toHaveLength(1);
+
+		await curius(ada, { failWith });
+		await ada.client.mutation(api.curius.removeCopy, { highlightId: _id });
+		await expect
+			.poll(async () =>
+				(await curius(ada)).requests.some(
+					({ status: code }) => code === failWith
+				)
+			)
+			.toBe(true);
+		expect(await status(ada)).toMatchObject({ sync: { removing: 1 } });
+		expect((await curius(ada)).library[0]?.highlights).toEqual(["Sent"]);
+
+		await curius(ada, { failWith: null });
+		// Logging in, or importing, is what shows Gloss that Curius is back.
+		if (failWith === 401) await beginConnect(ada);
+		else await ada.client.mutation(api.curius.importAgain, {});
+		await expect
+			.poll(async () => (await curius(ada)).library[0]?.highlights)
+			.toEqual([null]);
+		await expect
+			.poll(() => status(ada))
+			.toMatchObject({ sync: { removing: 0 } });
+	});
+}
+
+test("20: something sent can still be removed with sending turned off", async ({
+	newUser,
+}) => {
+	const ada = await newUser("Ada");
+	await connectSaving(ada);
+	const { _id } = await shareHighlight(ada, page("a"), "Sent", "public");
+	await expect.poll(() => writes(ada)).toHaveLength(1);
+	await ada.client.mutation(api.curius.setSendNewSaves, { on: false });
+	await ada.client.mutation(api.curius.removeCopy, { highlightId: _id });
+	await expect
+		.poll(async () => (await curius(ada)).library[0]?.highlights)
+		.toEqual([null]);
 });

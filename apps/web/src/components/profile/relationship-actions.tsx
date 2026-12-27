@@ -2,7 +2,7 @@ import type { Id } from "@convex/_generated/dataModel";
 
 import { api } from "@convex/_generated/api";
 import { useMutation } from "convex/react";
-import { Check, ChevronDown } from "lucide-react";
+import { Check, ChevronDown, MoreHorizontal } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 
@@ -28,6 +28,10 @@ interface RelationshipActionsProps {
 	name: string;
 	relationship: Relationship;
 	friendshipId: Id<"friendships"> | null | undefined;
+	/** Where this is the main thing to do. Quieter in lists. */
+	isMain?: boolean;
+	/** Shows a friend's actions behind "More", for lists of friends. */
+	isCompact?: boolean;
 	/** Runs after a request is sent or accepted. */
 	onConnected?: () => void;
 }
@@ -42,6 +46,8 @@ export function RelationshipActions({
 	name,
 	relationship,
 	friendshipId,
+	isMain = false,
+	isCompact = false,
 	onConnected,
 }: RelationshipActionsProps) {
 	const sendRequest = useMutation(api.friendships.sendRequest);
@@ -69,17 +75,37 @@ export function RelationshipActions({
 		}
 	}
 
+	const size = isMain ? "lg" : "sm";
+	const variant = isMain ? "default" : "outline";
+
 	if (relationship === "friends") {
 		return (
 			<>
 				<DropdownMenu>
 					<DropdownMenuTrigger
-						aria-label={`Friends: ${name}`}
-						render={<Button disabled={busy} size="sm" variant="outline" />}
+						aria-label={isCompact ? `More about ${name}` : `Friends: ${name}`}
+						render={
+							isCompact ? (
+								<button
+									aria-label={`More about ${name}`}
+									className="g-icon-button"
+									disabled={busy}
+									type="button"
+								/>
+							) : (
+								<Button disabled={busy} size={size} variant="outline" />
+							)
+						}
 					>
-						<Check />
-						Friends
-						<ChevronDown className="text-muted-foreground" />
+						{isCompact ? (
+							<MoreHorizontal className="size-4" />
+						) : (
+							<>
+								<Check />
+								Friends
+								<ChevronDown className="text-soft" />
+							</>
+						)}
 					</DropdownMenuTrigger>
 					<DropdownMenuContent align="end">
 						<DropdownMenuItem
@@ -119,7 +145,8 @@ export function RelationshipActions({
 							"Couldn't accept this request."
 						)
 					}
-					size="sm"
+					size={size}
+					variant={variant}
 				>
 					Accept
 				</Button>
@@ -132,8 +159,8 @@ export function RelationshipActions({
 							"Couldn't decline this request."
 						)
 					}
-					size="sm"
-					variant="ghost"
+					size={size}
+					variant={isMain ? "outline" : "ghost"}
 				>
 					Decline
 				</Button>
@@ -152,7 +179,7 @@ export function RelationshipActions({
 						"Couldn't cancel this request."
 					)
 				}
-				size="sm"
+				size={size}
 				variant="outline"
 			>
 				Cancel request
@@ -171,7 +198,8 @@ export function RelationshipActions({
 						"Couldn't send this request."
 					)
 				}
-				size="sm"
+				size={size}
+				variant={variant}
 			>
 				Add friend
 			</Button>

@@ -13,10 +13,10 @@ import { toBridgeHighlight } from "../utils/curius-bridge";
 import { isErrorResponse, sendTabMessage } from "../utils/messages";
 import { lookUpPage } from "../utils/page-lookup";
 import { isPrivatePage } from "../utils/private-page";
-import { clearSettingsCache } from "../utils/settings-cache";
 import { convexCall } from "./convex";
 import { finishDeletions, noteDeletion } from "./deletions";
 import { trackWrite, writesSettled } from "./pending-writes";
+import { changeSettings } from "./settings";
 
 type Of<T extends Message["type"]> = Extract<Message, { type: T }>;
 
@@ -106,8 +106,7 @@ export async function deleteHighlight(id: Id<"highlights">) {
 
 async function removeHighlight(id: Id<"highlights">) {
 	const userId = (await readAuthRecord())?.userId ?? "";
-	const result = await noteDeletion(id, userId, () => sendDeletion(id));
-	return shape(result, () => ({ success: true }));
+	return await noteDeletion(id, userId, () => sendDeletion(id));
 }
 
 const sendDeletion = (id: Id<"highlights">) =>
@@ -262,16 +261,19 @@ export async function saveBookmark({
 	const result = await convexWrite("save the page", async () => {
 		const client = getConvexClient();
 		try {
-			return await client.mutation(api.bookmarks.create, bookmark, NOW);
+			return {
+				bookmark: await client.mutation(api.bookmarks.create, bookmark, NOW),
+				alreadySaved: false,
+			};
 		} catch (error) {
 			// Saved meanwhile from another tab or device: that is what was asked
 			// for, so answer with the existing bookmark.
 			const { bookmark: existing } = await findBookmark(bookmark.url);
-			if (existing) return existing;
+			if (existing) return { bookmark: existing, alreadySaved: true };
 			throw error;
 		}
 	});
-	return shape(result, (saved) => ({ bookmark: saved }));
+	return result;
 }
 
 export async function updateBookmark({
@@ -285,10 +287,9 @@ export async function updateBookmark({
 }
 
 export async function deleteBookmark(id: Id<"bookmarks">) {
-	const result = await convexWrite("remove the page", () =>
+	return await convexWrite("remove the page", () =>
 		getConvexClient().mutation(api.bookmarks.remove, { id }, NOW)
 	);
-	return shape(result, () => ({ success: true }));
 }
 
 export async function getUserTags() {
@@ -348,24 +349,24 @@ export async function removeCuriusCopy({ item }: Of<"CURIUS_REMOVE_COPY">) {
 	const result = await convexWrite("remove it from Curius", () =>
 		getConvexClient().mutation(api.curius.removeCopy, item, NOW)
 	);
-	return isErrorResponse(result) ? result : { success: true };
+	return shape(result, ({ leftOnCurius }) => ({ success: true, leftOnCurius }));
 }
 
 export async function markFirstSendShown() {
-	const result = await convexWrite("save that", () =>
-		getConvexClient().mutation(api.curius.markFirstSendShown, {}, NOW)
+	const result = await changeSettings({ firstSendShown: true }, () =>
+		convexCall("save that", () =>
+			getConvexClient().mutation(api.curius.markFirstSendShown, {}, NOW)
+		)
 	);
-	if (isErrorResponse(result)) return result;
-	await clearSettingsCache();
-	return { success: true };
+	return shape(result, () => ({ success: true }));
 }
 
 /** Stop sending new saves to Curius. */
 export async function stopSendingSaves() {
-	const result = await convexWrite("change that", () =>
-		getConvexClient().mutation(api.curius.setSendNewSaves, { on: false }, NOW)
+	const result = await changeSettings({ sendNewSaves: false }, () =>
+		convexCall("change that", () =>
+			getConvexClient().mutation(api.curius.setSendNewSaves, { on: false }, NOW)
+		)
 	);
-	if (isErrorResponse(result)) return result;
-	await clearSettingsCache();
-	return { success: true };
+	return shape(result, () => ({ success: true }));
 }

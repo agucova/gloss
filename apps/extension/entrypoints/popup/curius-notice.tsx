@@ -5,7 +5,7 @@ import { WEB_URL } from "../../utils/env";
 import { isErrorResponse, sendMessage } from "../../utils/messages";
 import { Button } from "./ui";
 
-/** `since` of the pause that was dismissed. A new pause has a new one. */
+/** The pause that was dismissed. A new one, or a new removal, shows again. */
 const DISMISSED_KEY = "curius.dismissedPause";
 
 function toCause(state: string): PauseCause | null {
@@ -14,24 +14,31 @@ function toCause(state: string): PauseCause | null {
 		: null;
 }
 
-async function loadPause() {
-	const status = await sendMessage({ type: "CURIUS_GET_STATUS" });
+async function loadPause(fromPrivateWindow: boolean) {
+	const status = await sendMessage({
+		type: "CURIUS_GET_STATUS",
+		fromPrivateWindow,
+	});
 	if (isErrorResponse(status) || !status.connected || !status.sync) return null;
-	const { state, waiting, since } = status.sync;
+	const { state, waiting, removing, since } = status.sync;
 	const cause = toCause(state);
 	if (!cause) return null;
 	const stored = await browser.storage.local.get(DISMISSED_KEY);
-	return stored[DISMISSED_KEY] === since ? null : { cause, waiting, since };
+	const key = `${since}${removing > 0 ? ":removing" : ""}`;
+	// Earlier versions stored the number alone.
+	return String(stored[DISMISSED_KEY]) === key
+		? null
+		: { cause, waiting, removing, key };
 }
 
 /** One quiet line while syncing with Curius is paused. */
-export function CuriusNotice() {
+export function CuriusNotice(props: { fromPrivateWindow: boolean }) {
 	const [pause, { mutate }] = createResource(() =>
-		loadPause().catch(() => null)
+		loadPause(props.fromPrivateWindow).catch(() => null)
 	);
 
-	async function dismiss(since: number) {
-		await browser.storage.local.set({ [DISMISSED_KEY]: since });
+	async function dismiss(key: string) {
+		await browser.storage.local.set({ [DISMISSED_KEY]: key });
 		mutate(null);
 	}
 
@@ -55,7 +62,7 @@ export function CuriusNotice() {
 						<Button
 							aria-label="Dismiss"
 							class="text-xs"
-							onClick={() => dismiss(current().since)}
+							onClick={() => dismiss(current().key)}
 							variant="quiet"
 						>
 							×

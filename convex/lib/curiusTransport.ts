@@ -36,6 +36,7 @@ const PROCEDURES = new Map([
 	["bookmark.create", "POST"],
 	["highlight.saveSnippet", "POST"],
 	["highlight.delete", "POST"],
+	["bookmark.delete", "POST"],
 ]);
 
 type Fetch = (url: string, init: RequestInit) => Promise<Response>;
@@ -54,6 +55,51 @@ export function onlyPermitted(send: Fetch): Fetch {
 		// A redirect could take the session to an address nobody checked. The
 		// 3xx answer itself reads as one we don't understand.
 		return send(url, { ...init, redirect: "manual" });
+	};
+}
+
+/** Names only: long enough for a field, and nothing like a value. */
+const NAME = /^[a-z][a-z_]{0,39}$/i;
+
+/** The fields a tRPC validation error is about, with what is wrong. */
+function refusedFields(body: unknown): string[] {
+	const { error } = (body ?? {}) as { error?: { message?: unknown } };
+	let issues: unknown = null;
+	try {
+		issues = JSON.parse(String(error?.message));
+	} catch {
+		// Not a list of issues, and prose could hold anything.
+	}
+	if (!Array.isArray(issues)) return [];
+	return issues.slice(0, 10).flatMap((issue) => {
+		const { path, code } = (issue ?? {}) as Record<string, unknown>;
+		if (!Array.isArray(path)) return [];
+		const names = [...path, code].map((part) =>
+			typeof part === "string" && NAME.test(part) ? part : "?"
+		);
+		return [names.join(".")];
+	});
+}
+
+/**
+ * Log what Curius objected to when it refuses a request as malformed, since
+ * nothing else tells us what changed. Never values, nor whose request it was.
+ */
+export function logRefusals(send: Fetch): Fetch {
+	return async (url, init) => {
+		const response = await send(url, init);
+		if (response.status === 400) {
+			const body: unknown = await response
+				.clone()
+				.json()
+				.catch(() => null);
+			const [target = ""] = url.split("?", 1);
+			const fields = refusedFields(body).join(", ") || "unknown fields";
+			console.warn(
+				`[curius] ${target.slice(API.length)} answered 400: ${fields}`
+			);
+		}
+		return response;
 	};
 }
 
@@ -106,7 +152,7 @@ function createClient(
 			if (!next || isUsableSession(next)) onSession(next);
 		},
 		fetch: onlyPermitted(
-			isTest ? sendToFake(ctx, userId) : sendToCurius(ctx, userId)
+			logRefusals(isTest ? sendToFake(ctx, userId) : sendToCurius(ctx, userId))
 		),
 		paceMs: isTest ? 0 : undefined,
 	});

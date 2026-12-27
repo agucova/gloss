@@ -3,7 +3,14 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useConvexAuth, useQuery } from "convex/react";
 import { useState } from "react";
 
-import Loader from "@/components/loader";
+import {
+	LEAD,
+	LoadingRows,
+	OfflineNotice,
+	Page,
+	TEXT_LINK,
+	TITLE,
+} from "@/components/page";
 import { ProfileEditModal } from "@/components/profile/profile-edit-modal";
 import { ProfileHeader } from "@/components/profile/profile-header";
 import { ProfileTabs } from "@/components/profile/profile-tabs";
@@ -14,8 +21,6 @@ export const Route = createFileRoute("/u/$username")({
 		meta: [{ title: `@${params.username} · Gloss` }],
 	}),
 });
-
-const LINK_CLASS = "mt-6 text-sm text-foreground underline underline-offset-4";
 
 function ProfilePage() {
 	const { username } = Route.useParams();
@@ -30,43 +35,43 @@ function ProfilePage() {
 
 	if (profile === undefined) {
 		return (
-			<div className="flex min-h-[60vh] items-center justify-center">
-				<Loader />
-			</div>
+			<Page>
+				<OfflineNotice />
+				<LoadingRows />
+			</Page>
 		);
 	}
 
 	if (!profile) {
 		return (
-			<div className="flex min-h-[60vh] flex-col items-center justify-center px-6 text-center">
-				<h1 className="text-lg font-medium break-all text-foreground">
-					@{username} isn't available
-				</h1>
+			<Page>
+				<h1 className={TITLE}>@{username} isn't available</h1>
 				{/* Private and missing look alike on purpose, so a private account
 				    can't be confirmed by visiting its address. */}
-				<p className="mt-2 max-w-sm text-sm leading-relaxed text-muted-foreground">
+				<p className={`mt-3 max-w-[46ch] ${LEAD}`}>
 					There may be no one with this username, or their profile may be
 					private.
 				</p>
 				{isAuthenticated ? (
-					<Link className={LINK_CLASS} to="/friends">
+					<Link className={`mt-6 inline-block ${TEXT_LINK}`} to="/friends">
 						Find people
 					</Link>
 				) : (
 					<Link
-						className={LINK_CLASS}
+						className={`mt-6 inline-block ${TEXT_LINK}`}
 						search={{ returnTo: `/u/${username}` }}
 						to="/login"
 					>
 						Sign in to Gloss
 					</Link>
 				)}
-			</div>
+			</Page>
 		);
 	}
 
 	return (
-		<div className="mx-auto grid w-full max-w-page grid-cols-1 gap-8 px-4 py-8 sm:px-6 md:grid-cols-[200px_minmax(0,1fr)] md:gap-10">
+		<Page>
+			<OfflineNotice />
 			<ProfileHeader
 				isSignedIn={isAuthenticated}
 				onEdit={() => setEditing(true)}
@@ -80,6 +85,6 @@ function ProfilePage() {
 			{profile.isOwnProfile && editing && (
 				<ProfileEditModal onClose={() => setEditing(false)} profile={profile} />
 			)}
-		</div>
+		</Page>
 	);
 }

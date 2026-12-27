@@ -2,6 +2,7 @@ import type { Id } from "@convex/_generated/dataModel";
 
 import { Tabs } from "@base-ui/react/tabs";
 import { api } from "@convex/_generated/api";
+import { personColor } from "@gloss/dashboard/utils/person-color";
 import {
 	type PaginationStatus,
 	usePaginatedQuery,
@@ -10,17 +11,25 @@ import {
 import { Search } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
-import { BookmarkCard, HighlightCard } from "@/components/cards";
+import type { CuriusFields } from "@/components/cards/utils";
+
 import { HighlightActions } from "@/components/library/item-actions";
+import {
+	copyStatus,
+	type CuriusAccess,
+	useCuriusAccess,
+} from "@/components/library/on-curius";
 import { usePendingDeletes } from "@/components/library/pending-deletes";
-import Loader from "@/components/loader";
+import { LoadingRows } from "@/components/page";
+import { groupPassages, MarkedPage } from "@/components/profile/marked-page";
 import { PersonRow } from "@/components/profile/person-row";
+import { SavedPage } from "@/components/profile/saved-page";
 import { TagFilterPills } from "@/components/profile/tag-filter-pills";
 import { Input } from "@/components/ui/input";
 
 const PAGE_SIZE = 20;
 const TAB_CLASS =
-	"px-3 py-2.5 text-sm text-muted-foreground transition-colors outline-none first:pl-0 hover:text-foreground focus-visible:text-foreground focus-visible:underline focus-visible:underline-offset-4 data-active:font-medium data-active:text-foreground";
+	"-mb-px border-b-2 border-transparent py-2.5 text-body text-soft hover:text-ink data-active:border-ink data-active:font-semibold data-active:text-ink";
 
 interface ProfileTabsProps {
 	profile: {
@@ -34,18 +43,18 @@ interface ProfileTabsProps {
 
 export function ProfileTabs({ profile, isSignedIn }: ProfileTabsProps) {
 	return (
-		<Tabs.Root className="min-w-0" defaultValue="highlights">
+		<Tabs.Root className="mt-8 min-w-0" defaultValue="highlights">
 			<Tabs.List
 				activateOnFocus
 				aria-label={`${profile.name}'s profile`}
-				className="flex gap-2 border-b border-border"
+				className="flex gap-6 border-b border-rule"
 			>
 				<Tabs.Tab className={TAB_CLASS} value="highlights">
 					Highlights
 				</Tabs.Tab>
 				{profile.canViewBookmarks && (
 					<Tabs.Tab className={TAB_CLASS} value="bookmarks">
-						Bookmarks
+						Saved pages
 					</Tabs.Tab>
 				)}
 				{isSignedIn && (
@@ -54,16 +63,16 @@ export function ProfileTabs({ profile, isSignedIn }: ProfileTabsProps) {
 					</Tabs.Tab>
 				)}
 			</Tabs.List>
-			<Tabs.Panel className="pt-4 outline-none" value="highlights">
+			<Tabs.Panel className="pt-5" value="highlights">
 				<HighlightsPanel profile={profile} />
 			</Tabs.Panel>
 			{profile.canViewBookmarks && (
-				<Tabs.Panel className="pt-4 outline-none" value="bookmarks">
+				<Tabs.Panel className="pt-5" value="bookmarks">
 					<BookmarksPanel profile={profile} />
 				</Tabs.Panel>
 			)}
 			{isSignedIn && (
-				<Tabs.Panel className="pt-4 outline-none" value="friends">
+				<Tabs.Panel className="pt-5" value="friends">
 					<FriendsPanel profile={profile} />
 				</Tabs.Panel>
 			)}
@@ -76,6 +85,7 @@ type PanelProps = Pick<ProfileTabsProps, "profile">;
 function HighlightsPanel({ profile }: PanelProps) {
 	const search = useDebouncedSearch();
 	const pendingDeletes = usePendingDeletes();
+	const curiusAccess = useCuriusAccess();
 	const { results, status, loadMore } = usePaginatedQuery(
 		api.users.getUserHighlights,
 		{
@@ -99,28 +109,50 @@ function HighlightsPanel({ profile }: PanelProps) {
 				loadMore={loadMore}
 				status={status}
 			>
-				{results
-					.filter((highlight) => !pendingDeletes.has(highlight._id))
-					.map((highlight) => (
-						<li key={highlight._id}>
-							<HighlightCard
-								actions={
-									profile.isOwnProfile && (
-										<HighlightActions highlight={highlight} />
-									)
-								}
-								highlight={highlight}
-							/>
-						</li>
-					))}
+				{groupPassages(
+					results.filter((highlight) => !pendingDeletes.has(highlight._id))
+				).map((passages) => (
+					<li key={passages[0]?._id}>
+						<MarkedPage
+							friendColor={
+								profile.isOwnProfile ? undefined : personColor(profile._id)
+							}
+							passages={passages}
+							statusOf={(highlight) =>
+								profile.isOwnProfile
+									? ownStatus(highlight, curiusAccess)
+									: undefined
+							}
+							renderActions={
+								profile.isOwnProfile
+									? (highlight) => <HighlightActions highlight={highlight} />
+									: undefined
+							}
+						/>
+					</li>
+				))}
 			</PagedList>
 		</>
 	);
 }
 
+/** What an item's look doesn't say: that it's private, or public elsewhere. */
+function ownStatus(
+	item: CuriusFields & { visibility?: string },
+	access: CuriusAccess
+): string | undefined {
+	const status = [
+		item.visibility === "private" && "Only me",
+		// Imports were always there, so only their menu says it.
+		item.importSource !== "curius" && copyStatus(item, access),
+	];
+	return status.filter(Boolean).join(". ") || undefined;
+}
+
 function BookmarksPanel({ profile }: PanelProps) {
 	const search = useDebouncedSearch();
 	const [tagId, setTagId] = useState<string | null>(null);
+	const curiusAccess = useCuriusAccess();
 	const tags = useQuery(api.users.getUserTags, { userId: profile._id });
 	const { results, status, loadMore } = usePaginatedQuery(
 		api.users.getUserBookmarks,
@@ -134,9 +166,8 @@ function BookmarksPanel({ profile }: PanelProps) {
 
 	return (
 		<>
-			<SearchField label="Search bookmarks" search={search} />
+			<SearchField label="Search saved pages" search={search} />
 			<TagFilterPills
-				isLoading={tags === undefined}
 				onSelectTag={setTagId}
 				selectedTagId={tagId}
 				tags={tags ?? []}
@@ -144,19 +175,26 @@ function BookmarksPanel({ profile }: PanelProps) {
 			<PagedList
 				empty={
 					search.query
-						? `No bookmarks match “${search.query}”.`
+						? `No saved pages match “${search.query}”.`
 						: tagId
-							? "No bookmarks with this tag."
+							? "No saved pages with this tag."
 							: profile.isOwnProfile
 								? "Pages you save will collect here."
-								: "No bookmarks yet."
+								: "No saved pages you can see yet."
 				}
 				loadMore={loadMore}
 				status={status}
 			>
 				{results.map((bookmark) => (
 					<li key={bookmark._id}>
-						<BookmarkCard bookmark={bookmark} />
+						<SavedPage
+							bookmark={bookmark}
+							status={
+								profile.isOwnProfile
+									? ownStatus(bookmark, curiusAccess)
+									: undefined
+							}
+						/>
 					</li>
 				))}
 			</PagedList>
@@ -168,21 +206,13 @@ function FriendsPanel({ profile }: PanelProps) {
 	const friends = useQuery(api.users.getUserFriends, { userId: profile._id });
 
 	if (friends === undefined) {
-		return (
-			<div className="flex justify-center py-12">
-				<Loader />
-			</div>
-		);
+		return <LoadingRows withFaces />;
 	}
 	if (friends.length === 0) {
-		return (
-			<p className="py-12 text-center text-sm text-muted-foreground">
-				No friends to show yet.
-			</p>
-		);
+		return <p className="text-body text-soft">No friends to show yet.</p>;
 	}
 	return (
-		<ul className="divide-y divide-border/60">
+		<ul>
 			{friends.map((friend) => (
 				<PersonRow key={friend._id} person={friend} />
 			))}
@@ -219,20 +249,14 @@ function PagedList({ status, loadMore, empty, children }: PagedListProps) {
 	}, [status, loadMore]);
 
 	if (status === "Exhausted" && children.length === 0) {
-		return (
-			<p className="py-12 text-center text-sm text-muted-foreground">{empty}</p>
-		);
+		return <p className="py-4 text-body text-soft">{empty}</p>;
 	}
 
 	return (
 		<>
-			<ul className="space-y-2">{children}</ul>
-			<div className="flex min-h-px justify-center" ref={endRef}>
-				{status !== "Exhausted" && (
-					<div className="py-8">
-						<Loader />
-					</div>
-				)}
+			<ul>{children}</ul>
+			<div className="min-h-px" ref={endRef}>
+				{status !== "Exhausted" && <LoadingRows rows={3} />}
 			</div>
 		</>
 	);
@@ -264,14 +288,14 @@ function SearchField({
 	search: DebouncedSearch;
 }) {
 	return (
-		<search className="relative mb-4 block">
+		<search className="relative mb-2 block max-w-md">
 			<Search
 				aria-hidden="true"
-				className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
+				className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-soft"
 			/>
 			<Input
 				aria-label={label}
-				className="bg-muted/30 pl-9"
+				className="pl-9"
 				onChange={(event) => search.setInput(event.target.value)}
 				placeholder={label}
 				type="search"

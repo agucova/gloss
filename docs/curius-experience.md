@@ -10,6 +10,10 @@ are still on Curius.
   versions must be complete.
 - **Later**: not being built.
 
+**Frozen for launch, 2026-12-27.** Change it only for data loss, something shown to
+more people than intended, or a false statement to the user. Everything else goes
+under "After launch" in [BACKLOG.md](../BACKLOG.md).
+
 Curius's owner has given permission, as reported by Gloss's owner.
 
 ## The model
@@ -61,9 +65,9 @@ then says exactly what will happen before doing it:
 - Show the Curius line whenever pages are being hidden from anyone who sees them now.
   Pages imported by earlier versions may have copies we can't count, so:
   - a known copy (`onCurius` above 0): the line above
-  - connected, or has older imports: "Copies on Curius, if any, stay there. You can
+  - `mayHaveCopies`: "Copies on Curius, if any, stay there. You can
     delete them on Curius."
-  - never connected and no imports: no line
+  - otherwise: no line
 - It never sends anything to Curius. Anything still waiting to go there is not
   sent if its page becomes "Only me".
 - In the library, every page simply shows its own audience.
@@ -102,7 +106,8 @@ The session gives full access to someone's Curius account, so:
 - It is encrypted at rest, with a key kept outside the database.
 - It never goes back to any client, or into logs, exports or error reports.
 - One server module uses it, for a fixed list of calls: read the account, the
-  library, follows and friends' activity; add a save; remove a highlight Gloss added.
+  library, follows and friends' activity; add a save; remove something Gloss
+  added.
 - It is deleted on disconnect, on account deletion, and when Curius says it has
   ended. Deleting it does not log the user out of Curius in their browser.
 - The server reads the account from the session itself, never from what a client
@@ -165,11 +170,12 @@ notices the login by itself, for up to 10 minutes.
 >
 > **Who can see the pages and highlights you bring over**
 > Gloss friends ▾
+> This includes your tags and your own comments. Notes on pages stay private.
 >
 > **Gloss stays connected to your Curius until you disconnect.** Its server keeps
 > your login session, encrypted, and never sees your password. It's used only to
-> read your library and your friends' activity, to add what you save in Gloss, and
-> to remove highlights it added. Disconnecting deletes it.
+> read your library and your friends' activity, to add what you save in Gloss
+> and, when you ask, to remove what it added. Disconnecting deletes it.
 >
 > People who follow you on Curius can see that you're on Gloss, unless your profile
 > is private.
@@ -210,20 +216,46 @@ server and finishes with the browser closed.
 | Done, some missing | **Your library is here, except 3 things.** _See what's missing_                            |
 | Failed             | **The import stopped at 80 pages.** Those are in Gloss. Importing again picks up the rest. |
 
-"See what's missing" lists the page and a reason: an address we couldn't read,
-an empty highlight, or a comment, which Gloss doesn't import. The import returns
-those items, not only a count.
+"See what's missing" lists each page with its reason. The import returns those
+items, not only a count.
+
+| Reason     | What it means                                                                                                    |
+| ---------- | ---------------------------------------------------------------------------------------------------------------- |
+| `address`  | An address we couldn't read                                                                                      |
+| `empty`    | An empty highlight                                                                                               |
+| `tag`      | "We couldn't read one of its tags"                                                                               |
+| `comment`  | "It has someone else's comment, or one we couldn't read"                                                         |
+| `audience` | "More people can see this in Gloss than you chose for the import, so its Curius comments and tags weren't added" |
 
 The homepage shows a running import as one line, and shows friends' Curius
 activity before it finishes, so it is never empty.
 
-Importing again is safe: pages match on address, highlights on Curius id, and
-anything edited in Gloss wins. It is also how pages saved directly on Curius
+Tags and the person's own comments come along. Comments keep their original dates
+and take their highlight's audience, and nobody is notified. Tags take their
+page's.
+
+**An import never shows anything to more people than the audience chosen for it.**
+A page or highlight may already be in Gloss with a wider audience, such as "Anyone"
+when the import is "Only me". Its Curius comments and tags are then left behind and
+listed as missing. If its audience is the same or narrower, they are added. The import
+never changes the audience of something already in Gloss.
+
+Notes on pages come along too, and only their owner ever sees them, whatever the
+page's audience. So the rule above doesn't apply to them: a note is always added,
+unless the page already has one in Gloss, which is never replaced. If notes ever
+become shareable, every note imported before then must stay private until its
+owner shares it.
+
+The library shows a page's note to its owner, marked "Only you can see this".
+
+Importing again is safe: pages match on address, highlights on Curius id, and anything edited in Gloss wins. Tags are added to pages imported
+before, but never one the person has since removed. It is also how pages saved directly on Curius
 come over. **Later:** pick those up automatically.
 
 **Remove everything imported**, in settings: "This removes 214 pages and 391
-highlights from Gloss. Anything you've since tagged, commented on or saved again
-stays. Your Curius library isn't touched." Needs `importSource` and `importedAt`
+highlights from Gloss, and any comments that came with them. Anything you've since
+tagged, commented on or saved again stays. Your Curius library isn't touched."
+Imported comments that were edited or answered also stay. Needs `importSource` and `importedAt`
 on bookmarks as well as highlights.
 
 ## Friends who are still on Curius
@@ -280,11 +312,11 @@ replied to. Never merge people by name alone.
 
 ## When syncing stops
 
-| Cause         | How we know                                                           | Shown after                                           |
-| ------------- | --------------------------------------------------------------------- | ----------------------------------------------------- |
-| Login expired | Curius says the session has ended, confirmed a minute later           | At once                                               |
-| Unreachable   | Network error, timeout, 5xx or 429                                    | 24 hours; 2 hours and 3 failures if saves are waiting |
-| Changed       | A response we can't read, or 400, 403 or 404, 3 times over 30 minutes | At once after that                                    |
+| Cause         | How we know                                                           | Shown after                                                       |
+| ------------- | --------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| Login expired | Curius says the session has ended, confirmed a minute later           | At once                                                           |
+| Unreachable   | Network error, timeout, 5xx or 429                                    | 24 hours; 2 hours and 3 failures if saves or removals are waiting |
+| Changed       | A response we can't read, or 400, 403 or 404, 3 times over 30 minutes | At once after that                                                |
 
 After "changed", stop and check once a day and after every release.
 
@@ -302,6 +334,18 @@ With saves waiting:
 | ------------- | ------------------------------------------------------------------------------------- |
 | Login expired | Syncing to Curius is paused. 3 saves are waiting, safe in Gloss.                      |
 | Unreachable   | Syncing to Curius is temporarily paused. 3 saves are safe in Gloss and will catch up. |
+
+With removals waiting (`sync.removing` above 0), those come first, because the items
+are still public:
+
+| Cause         | Notice                                                                                                                      | Link             |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------- | ---------------- |
+| Login expired | 3 things you removed are still public on Curius. Log in and we'll remove them.                                              | Log in to Curius |
+| Unreachable   | 3 things you removed are still public on Curius. We'll remove them as soon as we can.                                       | Details          |
+| Changed       | 3 things you removed are still public on Curius, and Gloss can't remove them until it's updated. You can delete them there. | Open Curius      |
+
+A removal starting to wait counts as a change of cause, so it shows even if an
+earlier notice was dismissed. Settings keeps the same text while any are waiting.
 
 - "Log in to Curius" opens `/connect/curius`, where one press logs in and hands
   over the new session. That needs the extension; without it, the page says so.
@@ -322,7 +366,7 @@ Details.
 The server decides all of this, so every device shows the same thing.
 
 The words come from `packages/curius/src/copy.ts`, exported as
-`@gloss/curius/copy`, with no other imports. `pauseNotice({cause, waiting})`
+`@gloss/curius/copy`, with no other imports. `pauseNotice({cause, waiting, removing})`
 returns `{text, link: {label, href}}`.
 
 ## Settings
@@ -341,6 +385,9 @@ returns `{text, link: {label, href}}`.
 imported library stays in Gloss, and everything on Curius stays there. You'll
 stop seeing friends who are only on Curius."
 With items waiting, add: "3 saves that haven't reached Curius won't be sent."
+With removals waiting, add, before that: "3 things you removed are still public on
+Curius. If you disconnect, Gloss can't remove them. You can delete them there."
+Deleting the Gloss account says the same.
 
 Disconnecting deletes the session, the account details, the friends copy,
 the person links and anything waiting, and others stop seeing the match.
@@ -362,7 +409,8 @@ that notice. They were never verified, so they do get the confirm screen.
 
 Before `savingToCurius` is turned on: one save and one delete, supervised by the
 user, have worked on their account; the store listings and privacy policy
-describe it; and the unknowns under "Sending" are settled.
+describe it; and repeating a save is
+known not to create a second copy.
 
 ### Saving
 
@@ -373,8 +421,22 @@ pages and highlights alike. A choice applies to that item only.
 
 The audience must be in view before saving, or in the first line of the
 confirmation: "Saved. Friends and Curius ▾", changeable right there. Never show a
-bare "Saved" for something about to go to Curius. If one press ever saves at
-once, this is what makes that acceptable.
+bare "Saved" for something about to go to Curius.
+**Opening the popup saves the page.** For the first 30 seconds only its owner sees it,
+in Gloss as well as on Curius, so there is time to undo
+a save nobody meant to make. After that the page is shared as shown. The line under "Saved. Friends and Curius ▾" says so:
+
+| When                                            | Line                                                                                                                 |
+| ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| Any audience but "Only me"                      | Only you can see this for the first 30 seconds. Change it or undo before then.                                       |
+| First save meant for Curius                     | Only you can see this for the first 30 seconds. Then it goes to your Curius too, where anyone can see it. _Turn off_ |
+| Audience includes Curius, and syncing is paused | Only you can see this for the first 30 seconds. Syncing to Curius is paused.                                         |
+| "Only me", or the 30 seconds are over           | No line, or the usual Curius status                                                                                  |
+
+Show it only while the page has `held` and `held.until` is ahead, never from the
+popup's own guess. A page saved by pressing a button isn't held in Gloss, so it must not carry
+this line. Changing the audience during the hold doesn't end it early, except that "Only me"
+ends it for good. If the last step fails, the page stays private.
 
 Nothing is sent for 30 seconds after saving. Changing the audience or deleting within that time means it never reaches
 Curius, which is what makes "You can leave Curius out of any save" true.
@@ -382,8 +444,7 @@ Curius, which is what makes "You can leave Curius out of any save" true.
 The first save meant for Curius says, once, where the save is confirmed: "Saved.
 It's going to your Curius too, where anyone can see it. _Turn off_". Turning off
 then also stops that
-save. If that first save is a page, add before the link: "Gloss can't remove pages
-from there." After that an item
+save. After that an item
 says "Also on Curius" only in its own details. Until it has gone, they say "Waiting to go to
 Curius".
 
@@ -397,21 +458,48 @@ sends that one.
 
 ### Changing and deleting
 
-Gloss can remove a highlight it added to Curius. It can't remove a page yet, so
-nothing may suggest that it can.
+Gloss can remove from Curius the highlights and pages it put there, and only
+those. Curius saves the page along with every highlight, so sending a highlight
+puts its page there too.
 
-| What happens                                   | Result                                                                                                       |
-| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| Narrow the audience of a sent highlight        | "This is still on Curius. _Remove it there_"                                                                 |
-| Narrow the audience of a sent page             | "This is still on Curius. _Open Curius_"                                                                     |
-| Delete a highlight Gloss sent                  | The button says **Delete from Gloss and Curius**. Undo covers both; Curius is asked only after undo expires. |
-| Delete a page Gloss sent                       | **Delete**. Then: "Deleted from Gloss. It's still on Curius. _Open Curius_"                                  |
-| Delete something imported, or on Curius before | **Delete**. Then: "Deleted from Gloss. It's still on Curius."                                                |
-| Turn it off, or disconnect                     | Nothing on Curius changes                                                                                    |
+| What happens                                          | Result                                                                                                        |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| Narrow the audience of something sent                 | "This is still on Curius. _Remove it there_"                                                                  |
+| Delete a highlight Gloss sent                         | The button says **Delete from Gloss and Curius**. Undo covers both; Curius is asked only after undo expires.  |
+| That was its last highlight there (`leftOnCurius`)    | "Its page is still on Curius. _Remove it there_"                                                              |
+| Delete a page Gloss sent                              | **Delete**. Then, with `leftOnCurius`: "Deleted from Gloss. It's still on Curius. _Remove it there_"          |
+| Delete a page that still has Gloss's highlights there | **Delete**. Then: "Deleted from Gloss. It's still on Curius, with your highlights."                           |
+| Remove a page that has highlights there               | "Remove its highlights from Curius first."                                                                    |
+| Delete something imported, or on Curius before        | **Delete**. Then: "Deleted from Gloss. It's still on Curius."                                                 |
+| Remove something still waiting to go                  | It is cancelled, and never reaches Curius. If it was already on its way, Gloss takes it back once it arrives. |
+| Turn sending off                                      | Nothing on Curius changes. Removals already asked for still go out, and new ones can still be asked for.      |
+| Disconnect                                            | Nothing on Curius changes, and removals still waiting are dropped                                             |
+
+- If the page itself is saved with an audience that includes Curius, deleting its
+  last highlight offers nothing: the page is meant to be there. The server returns
+  `leftOnCurius: null`.
+- A page's button never says "and Curius", because deleting it in Gloss doesn't
+  remove it there. That takes the second step.
+- After "Remove it there", say "Removing it from Curius", not "Removed". Deleting a
+  highlight says "Deleted from Gloss. Removing it from Curius."
+- `curius.removing` is true from the moment someone asks. While `sync.state` is
+  "ok", the item says "Removing it from Curius". Otherwise it says "Still public on
+  Curius. We'll remove it as soon as we can", or for `login`, "Still public on
+  Curius. Log in and we'll remove it."
+- Gloss looks again right before removing a page. It leaves the page if the person
+  has added something to it, favorited it or queued it to read there, or if Gloss
+  can't read it fully. It then keeps saying "Still on Curius", with no link.
+- Being able to remove things depends on being connected, not on sending being on.
+  Someone who turns sending off because they regret it must still be able to take
+  back what was sent. Only `savingToCurius` being false stops removals.
+- Gloss removes a page without being asked in one case: its highlight was deleted
+  or made private while it was being sent. It then takes back both.
 
 While a copy stays on Curius after its audience no longer includes it, the item
 keeps saying "Still on Curius" in its details, and beside any "Only me" mark. A
-lock alone would suggest it is private everywhere.
+lock alone would suggest it is private everywhere. Decide this from `curius.state`,
+never from `toCurius`: a page that only a highlight brought there is `sent` with
+`toCurius` false.
 
 Gloss deletes on Curius only what it created there. Before sending a page, check
 `bookmark.getByUrl`; if it exists, record that Gloss did not create it.
@@ -420,13 +508,17 @@ Gloss deletes on Curius only what it created there. Before sending a page, check
 
 - One outbox, sent by the server. Each entry keeps the operation id it was first
   tried with. Curius accepts `{ownerId, id}` with each save, which should make
-  repeats safe. **Unverified.**
+  repeats safe. **Unverified**, so also look for an existing copy before saving.
 - Pages: `bookmark.create {url, submittedUrl, operation, title, snippet?}`.
   Highlights: `highlight.saveSnippet`, the same plus `text`, `rawText`,
-  `contextBefore?`, `contextAfter?`, `position`. The shape of `position` is
-  **unknown**.
-- Retry after 1, 5, 15 and 30 minutes, then hourly. At most 5 at once, then a 5
-  minute gap.
+  `contextBefore?`, `contextAfter?`. Leave out `position`: it is optional, and
+  places text in a PDF.
+- **Seen working on the real Curius, 2026-12-27:** saving a page, removing it again,
+  and saving a highlight.
+- Retry after 1, 5, 15 and 30 minutes, then hourly. At most 5 saves at once,
+  then a 5 minute gap.
+- Removals go first, with their own limit: 10, then a 1 minute gap. They still go
+  out while saving is paused, and they never expire.
 - After 3 days an item is not sent by itself, since a burst of old saves would
   look odd there: "6 older saves didn't make it to Curius. _Send them_ · _Leave
   them in Gloss_".
@@ -436,28 +528,30 @@ Gloss deletes on Curius only what it created there. Before sending a page, check
 
 Decided 2026-12-27. `backend` owns the server half, `shell` the extension half.
 
-| Call                                      | Shape                                                                                                                                                                                                                                                                                                |
-| ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `curius.beginConnect`                     | action, called by the extension only: `{ session }` → `{ ok: true, reconnected: boolean } \| { error: "login" \| "unreachable" \| "taken" \| "changed" }`                                                                                                                                            |
-| `curius.getPending`                       | query → `null \| { name, handle, counts: { pages, toRead, highlights: number \| null }, expiresAt }`                                                                                                                                                                                                 |
-| `curius.confirmConnect`                   | mutation `{ visibility, sendNewSaves? }`; starts the import. `sendNewSaves` is ignored while `savingToCurius` is false                                                                                                                                                                               |
-| `curius.cancelConnect`                    | mutation; deletes the pending session at once                                                                                                                                                                                                                                                        |
-| `curius.getConnectionStatus`              | adds `savingToCurius: boolean`, `sendNewSaves: boolean \| null`, `sync: { state, waiting: number, since: number }`, `missing: { url, reason: "address" \| "empty" \| "comment" }[]` (at most 200), `importedCounts: { pages, highlights }`, `undoing: boolean`. Never anything of the session itself |
-| `sync.state`                              | `"ok" \| "login" \| "unreachable" \| "changed" \| "not_permitted"`                                                                                                                                                                                                                                   |
-| `curius.setSendNewSaves`                  | mutation `{ on }`; refused while `savingToCurius` is false                                                                                                                                                                                                                                           |
-| `curius.importAgain`, `curius.disconnect` | mutations, no args                                                                                                                                                                                                                                                                                   |
-| `curius.undoImport`                       | mutation, no args; runs in batches                                                                                                                                                                                                                                                                   |
-| `curius.following`                        | query → `null` while loading, else `{ people: { id, name, handle, glossUser: { _id, name, username, image } \| null }[] }`                                                                                                                                                                           |
-| `curius.linkPerson`                       | mutation `{ curiusPersonId, userId }`; private to the caller                                                                                                                                                                                                                                         |
-| `curius.personLinks`                      | the caller's own links                                                                                                                                                                                                                                                                               |
-| `curius.friendFeed`                       | items gain `authorId`, `authorHandle`                                                                                                                                                                                                                                                                |
-| `curius.removeCopy`                       | mutation `{ highlightId }`; refused unless Gloss created the copy. Always refused for a page                                                                                                                                                                                                         |
-| `curius.markFirstSendShown`               | mutation, no args; stored per user, so it shows once across devices                                                                                                                                                                                                                                  |
-| `bookmarks.audienceCounts`                | query → for `private`, `friends` and `public`: `{ pages, onCurius }`; plus `onCuriusIsMinimum`, `changing`                                                                                                                                                                                           |
-| `bookmarks.changeAudience`                | mutation `{ from: visibility[], to }`; large libraries finish in the background, shown by `changing`                                                                                                                                                                                                 |
+| Call                                      | Shape                                                                                                                                                                                                                                                                                                                                         |
+| ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `curius.beginConnect`                     | action, called by the extension only: `{ session }` → `{ ok: true, reconnected: boolean } \| { error: "login" \| "unreachable" \| "taken" \| "changed" }`                                                                                                                                                                                     |
+| `curius.getPending`                       | query → `null \| { name, handle, counts: { pages, toRead, highlights: number \| null }, expiresAt }`                                                                                                                                                                                                                                          |
+| `curius.confirmConnect`                   | mutation `{ visibility, sendNewSaves? }`; starts the import. `sendNewSaves` is ignored while `savingToCurius` is false                                                                                                                                                                                                                        |
+| `curius.cancelConnect`                    | mutation; deletes the pending session at once                                                                                                                                                                                                                                                                                                 |
+| `curius.getConnectionStatus`              | adds `savingToCurius: boolean`, `sendNewSaves: boolean \| null`, `sync: { state, waiting: number, removing: number, since: number }`, `missing: { url, reason: "address" \| "empty" \| "tag" \| "comment" \| "audience" }[]` (at most 200), `importedCounts: { pages, highlights }`, `undoing: boolean`. Never anything of the session itself |
+| `sync.state`                              | `"ok" \| "login" \| "unreachable" \| "changed" \| "not_permitted"`                                                                                                                                                                                                                                                                            |
+| `curius.setSendNewSaves`                  | mutation `{ on }`; refused while `savingToCurius` is false                                                                                                                                                                                                                                                                                    |
+| `curius.importAgain`, `curius.disconnect` | mutations, no args                                                                                                                                                                                                                                                                                                                            |
+| `curius.undoImport`                       | mutation, no args; runs in batches                                                                                                                                                                                                                                                                                                            |
+| `curius.following`                        | query → `null` while loading, else `{ people: { id, name, handle, glossUser: { _id, name, username, image } \| null }[] }`                                                                                                                                                                                                                    |
+| `curius.linkPerson`                       | mutation `{ curiusPersonId, userId }`; private to the caller                                                                                                                                                                                                                                                                                  |
+| `curius.personLinks`                      | the caller's own links                                                                                                                                                                                                                                                                                                                        |
+| `curius.friendFeed`                       | items gain `authorId`, `authorHandle`                                                                                                                                                                                                                                                                                                         |
+| `curius.removeCopy`                       | mutation `{ highlightId }`, `{ bookmarkId }` or `{ urlHash }`; refused unless Gloss made the copy, and for a page with highlights there. Returns `leftOnCurius`                                                                                                                                                                               |
+| `curius.markFirstSendShown`               | mutation, no args; stored per user, so it shows once across devices                                                                                                                                                                                                                                                                           |
+| `bookmarks.create`                        | `hold: true` saves the page as private for 30 seconds. Returns `held: { visibility, until }`, to its owner only                                                                                                                                                                                                                               |
+| `bookmarks.audienceCounts`                | query → for `private`, `friends` and `public`: `{ pages, onCurius }`; plus `onCuriusIsMinimum`, `mayHaveCopies`, `changing`. `onCurius` leaves out pages that only a highlight brought there; `mayHaveCopies` covers them                                                                                                                     |
+| `bookmarks.changeAudience`                | mutation `{ from: visibility[], to }`; large libraries finish in the background, shown by `changing`                                                                                                                                                                                                                                          |
 
-`createdByGloss` means Gloss made the copy and can remove it, so it is always false
-for pages.
+`createdByGloss` means Gloss made the copy and can remove it. Deleting a highlight
+or bookmark returns `leftOnCurius: { urlHash } | null`: a page Gloss put there
+that can now be removed.
 
 `glossUser` is filled only for a person whose own Curius account is verified and
 whose Gloss profile the viewer may see. It never creates a friendship.
@@ -467,10 +561,22 @@ whose Gloss profile the viewer may see. It never creates a friendship.
 | `CURIUS_SEEN`                                                                     | whether this browser has seen a Curius login, from the marker only                                                                                        |
 | `CURIUS_START`                                                                    | hands over the session and answers with `beginConnect`'s result, or opens Curius's login page and finishes by itself. The web page never sees the session |
 | `CURIUS_CANCEL`                                                                   | stops waiting for a login                                                                                                                                 |
-| `GET_USER_SETTINGS`                                                               | adds `savingToCurius`, `sendNewSaves`, `firstSendShown`                                                                                                   |
+| `GET_USER_SETTINGS`                                                               | adds `savingToCurius`, `sendNewSaves`, `firstSendShown`, `curiusSync`                                                                                     |
 | `CREATE_HIGHLIGHT`, `UPDATE_HIGHLIGHT`                                            | accept `visibility`, `toCurius`                                                                                                                           |
-| `LOAD_HIGHLIGHTS`                                                                 | per own highlight: `toCurius`, `curius: { state: "none" \| "waiting" \| "sent", createdByGloss: boolean }`                                                |
+| `LOAD_HIGHLIGHTS`                                                                 | per own highlight: `toCurius`, `curius: { state: "none" \| "waiting" \| "sent", removing?: true, createdByGloss: boolean }`                               |
 | `CURIUS_MARK_FIRST_SEND_SHOWN`, `CURIUS_SET_SEND_NEW_SAVES`, `CURIUS_REMOVE_COPY` | call the server functions above, for the page a person is reading                                                                                         |
+
+`curiusSync` is `"ok" | "login" | "trouble" | null`, so that pages learn no more than
+their messages need. It comes from `sync.state`: `unreachable`, `changed` and
+`not_permitted` are all `trouble`, and `null` means not connected. If it is missing,
+the page offers no removal, and says "Still public on Curius. We'll remove it as
+soon as we can" for an item being removed.
+
+Deleting is different, because the server removes a highlight's Curius copy whether
+or not the page knows the state. So before confirming a delete, ask the server
+again if `curiusSync` is missing. If it is still missing and Gloss made the copy,
+the button says "Delete from Gloss and Curius", and afterwards: "Deleted from Gloss.
+It may still be on Curius." It must never say only "Delete" when the copy may go too.
 
 The page treats sending as off if any field it needs is missing or fails to load.
 No UI offers an audience with Curius unless `savingToCurius && sendNewSaves`.
@@ -519,7 +625,12 @@ undo import, disconnect, or the confirm screen's wording.
 Against a fake Curius server. No test may contact the real one.
 
 1. Connect while logged in: counts match and everything arrives, including the
-   to-read pages the default list omits.
+   to-read pages the default list omits. Tags and the person's own
+   comments come too, with their dates, and nobody is notified. A comment is never
+   visible to more people than its highlight. Importing as "Only me" onto a page or
+   highlight that is already public adds no comments or tags to it, and lists it as
+   missing. Page notes always come over, and nobody but
+   their owner ever sees them.
 2. Connect while logged out: logging in on the Curius tab continues by itself.
 3. Before "Connect Curius", no request reaches Curius and no session reaches our
    server. Cancelling, or 15 minutes without confirming, deletes the session, and
@@ -555,13 +666,21 @@ With `savingToCurius` true:
     tags and read later never are. A repeated send, or a later import, doubles
     nothing.
 15. Deleting a sent highlight asks Curius after undo expires, and not if undone.
-    Deleting a page or an import never does, and says it is still on Curius.
+    Deleting a page doesn't, and says it is still there; "Remove it there" does.
+    An import is never removed, nor a page the person has added something to on
+    Curius.
 16. Save, then close the browser: it still goes out, once.
 17. Items held over 3 days are not sent without a click.
 18. Changing the audience, deleting, or turning sending off within 30 seconds of
     saving: nothing is ever sent.
 19. Turning `savingToCurius` off stops sending at once and keeps every Gloss save.
-20. A page saved as "Only me" is seen by nobody else, whatever the account's
+20. Removing something while Curius is unreachable or logged out: it says it is still
+    public, everywhere it appears, and goes once Curius is back. Disconnecting
+    warns first. With sending turned off, sent items can still be removed.
+21. A page saved as "Only me" is seen by nobody else, whatever the account's
     setting, and is never sent. Changing the default changes no saved page.
     Changing existing pages happens only through its own confirmed action, with the
     right count, and sends nothing to Curius.
+22. A page saved by opening the popup: for 30 seconds a friend and a stranger can't
+    see it anywhere, whatever its audience, and undoing in that time means nobody
+    ever did. Afterwards its audience sees it.

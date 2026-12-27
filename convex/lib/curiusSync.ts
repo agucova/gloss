@@ -5,6 +5,7 @@ import type { MutationCtx, QueryCtx } from "../_generated/server";
 
 import { internal } from "../_generated/api";
 import { bookmarkVisibility } from "./audience";
+import { findCausedPage, hasHighlightsThere } from "./curiusPages";
 import { findTag } from "./tags";
 import { isDevDeployment } from "./testUsers";
 
@@ -25,8 +26,10 @@ const MINUTE = 60 * 1000;
 const DAY = 24 * 60 * MINUTE;
 /** Answers we couldn't make sense of before a job is given up on. */
 export const MAX_REJECTIONS = 5;
-/** Sends in a row before a pause, counted per user across all drains. */
+/** Saves in a row before a pause, counted per user across all drains. */
 export const SENDS_AT_ONCE = 5;
+/** The same for removals, which matter more: until then something is public. */
+export const REMOVALS_AT_ONCE = 10;
 
 const TIMINGS = {
 	...PAUSE_TIMINGS,
@@ -34,6 +37,8 @@ const TIMINGS = {
 	graceMs: 30 * 1000,
 	/** The pause after `SENDS_AT_ONCE` sends. */
 	gapMs: 5 * MINUTE,
+	/** The pause after `REMOVALS_AT_ONCE` removals. */
+	removalGapMs: MINUTE,
 	/** Time to confirm a login before it is forgotten. */
 	pendingMs: 15 * MINUTE,
 	/**
@@ -86,7 +91,12 @@ export async function getControlFor(ctx: Ctx, userId: Id<"users">) {
 	if (override === undefined) return control;
 	return {
 		...control,
-		writes: override ? ("on" as const) : ("unavailable" as const),
+		writes:
+			override === "paused"
+				? ("paused" as const)
+				: override
+					? ("on" as const)
+					: ("unavailable" as const),
 	};
 }
 
@@ -141,6 +151,15 @@ export async function sendsNewSaves(
 	return (await getControlFor(ctx, userId)).writes !== "unavailable";
 }
 
+/**
+ * Whether Gloss may remove what it put on this user's Curius. Doesn't depend
+ * on sending being on: whoever turned it off may well want things back.
+ */
+async function removesCopies(ctx: Ctx, userId: Id<"users">): Promise<boolean> {
+	if (!(await findConnection(ctx, userId))) return false;
+	return (await getControlFor(ctx, userId)).writes !== "unavailable";
+}
+
 // ─── Eligibility ────────────────────────────────────
 
 /*
@@ -180,21 +199,30 @@ async function isReadLater(ctx: Ctx, b: Doc<"bookmarks">): Promise<boolean> {
 
 // ─── Queue ──────────────────────────────────────────
 
+export const isDeletion = ({ kind }: Pick<Job, "kind">) =>
+	kind === "deleteHighlight" || kind === "deletePage";
+
 /** Whether a save waits for the user's word. Deletions never do. */
 export function isHeld(job: Job, now: number, { holdMs }: Timings): boolean {
-	if (job.kind === "deleteHighlight") return false;
+	if (isDeletion(job)) return false;
 	return job.rejections >= MAX_REJECTIONS || now - job.queuedAt > holdMs;
 }
 
 type NewJob = Pick<
 	Job,
-	"userId" | "urlHash" | "kind" | "highlightId" | "bookmarkId" | "curiusId"
+	| "userId"
+	| "urlHash"
+	| "url"
+	| "kind"
+	| "highlightId"
+	| "bookmarkId"
+	| "curiusId"
 >;
 
-export async function enqueue(ctx: MutationCtx, job: NewJob) {
+export async function enqueue(ctx: MutationCtx, job: NewJob, delayMs?: number) {
 	const now = Date.now();
 	const { graceMs } = await getTimings(ctx, job.userId);
-	const delay = job.kind === "deleteHighlight" ? 0 : graceMs;
+	const delay = delayMs ?? (isDeletion(job) ? 0 : graceMs);
 	await ctx.db.insert("curiusOutbox", {
 		...job,
 		operationId: crypto.randomUUID(),
@@ -238,11 +266,27 @@ export async function dropJob(ctx: MutationCtx, job: Job) {
 	}
 }
 
+const isInFlight = (job: Job) => (job.leaseExpiresAt ?? 0) > Date.now();
+
 /** Withdraw jobs, except any that may be on its way right now. */
 async function withdraw(ctx: MutationCtx, jobs: Job[]) {
-	for (const job of jobs) {
-		if ((job.leaseExpiresAt ?? 0) <= Date.now()) await dropJob(ctx, job);
-	}
+	for (const job of jobs) if (!isInFlight(job)) await dropJob(ctx, job);
+}
+
+/**
+ * Call off everything waiting to be saved. Removals stay: they were asked for,
+ * and until they are done something is still public. So does a save on its way,
+ * so that we learn what became of it.
+ */
+export async function withdrawSaves(ctx: MutationCtx, userId: Id<"users">) {
+	const jobs = await ctx.db
+		.query("curiusOutbox")
+		.withIndex("by_userId", (q) => q.eq("userId", userId))
+		.collect();
+	await withdraw(
+		ctx,
+		jobs.filter((job) => !isDeletion(job))
+	);
 }
 
 /**
@@ -270,56 +314,168 @@ export async function syncHighlight(
 	});
 }
 
-/** The same for a bookmark. */
+/**
+ * The same for a bookmark. One that waited out a hold (convex/lib/holds.ts)
+ * leaves at once, so `delayMs` is 0.
+ */
 export async function syncBookmark(
 	ctx: MutationCtx,
 	id: Id<"bookmarks">,
-	{ asked }: { asked: boolean }
+	{ asked, delayMs }: { asked: boolean; delayMs?: number }
 ) {
 	const b = await ctx.db.get(id);
 	if (!b) return;
-	const jobs = await bookmarkJobs(ctx, id);
+	if (b.held?.toCurius && (await isReadLater(ctx, b))) {
+		await ctx.db.patch(id, { held: { ...b.held, toCurius: undefined } });
+	}
+	const jobs = (await bookmarkJobs(ctx, id)).filter((j) => !isDeletion(j));
 	if (!(await mayPublishBookmark(ctx, b))) {
 		if (b.toCurius) await ctx.db.patch(id, { toCurius: undefined });
 		return withdraw(ctx, jobs);
 	}
 	if (!asked || jobs.length > 0 || b.curiusLinkId) return;
 	if (!(await sendsNewSaves(ctx, b.userId))) return;
-	await enqueue(ctx, {
-		userId: b.userId,
-		urlHash: b.urlHash,
-		kind: "saveBookmark",
-		bookmarkId: id,
-	});
+	await enqueue(
+		ctx,
+		{
+			userId: b.userId,
+			urlHash: b.urlHash,
+			kind: "saveBookmark",
+			bookmarkId: id,
+		},
+		delayMs
+	);
 }
 
 export async function withdrawBookmark(ctx: MutationCtx, id: Id<"bookmarks">) {
-	await withdraw(ctx, await bookmarkJobs(ctx, id));
+	const jobs = await bookmarkJobs(ctx, id);
+	await withdraw(
+		ctx,
+		jobs.filter((job) => !isDeletion(job))
+	);
 }
 
 /**
- * Queue removing a highlight's copy on Curius, if Gloss put it there from the
- * account connected now. Used when the highlight is deleted from Gloss, or the
- * user wants just the copy gone. Anything imported, or on Curius before, is
- * never touched. Returns whether it queued.
+ * What became of a request to remove something from Curius.
+ *
+ * - `cancelled`: it was still waiting to go there, and now never will.
+ * - `in_flight`: it is on its way. `curiusOutbox.complete` takes it back once
+ *   it has arrived, since a removal overtaking it would find nothing.
+ * - `refused`: not from Gloss, made with another account, or nothing may be
+ *   written to Curius at all.
+ */
+type Removal = "queued" | "cancelled" | "in_flight" | "refused";
+
+/**
+ * Remove a highlight's copy on Curius, if Gloss put it there from the account
+ * connected now. Used when the highlight is deleted from Gloss, or the user
+ * wants just the copy gone. Anything imported, or on Curius before, is never
+ * touched.
  */
 export async function removeHighlightCopy(
 	ctx: MutationCtx,
 	h: Doc<"highlights">
-): Promise<boolean> {
-	await withdraw(ctx, await highlightJobs(ctx, h._id));
-	if (h.curiusOrigin !== "gloss" || !h.curiusHighlightId) return false;
+): Promise<Removal> {
+	const jobs = await highlightJobs(ctx, h._id);
+	if (jobs.some(isDeletion)) return "queued";
+	if (jobs.some(isInFlight)) return "in_flight";
+	if (jobs.length > 0) {
+		await withdraw(ctx, jobs);
+		return "cancelled";
+	}
+	if (h.curiusOrigin !== "gloss" || !h.curiusHighlightId) return "refused";
 	const connection = await findConnection(ctx, h.userId);
-	if (connection?.curiusUserId !== h.curiusAccount) return false;
-	if (!(await sendsNewSaves(ctx, h.userId))) return false;
+	if (connection?.curiusUserId !== h.curiusAccount) return "refused";
+	if (!(await removesCopies(ctx, h.userId))) return "refused";
 	await enqueue(ctx, {
 		userId: h.userId,
 		urlHash: h.urlHash,
 		kind: "deleteHighlight",
 		highlightId: h._id,
 		curiusId: h.curiusHighlightId,
+		url: h.url,
 	});
-	return true;
+	return "queued";
+}
+
+/** The same for a bookmark, whose page may also be there for a highlight. */
+export async function removeBookmarkCopy(
+	ctx: MutationCtx,
+	b: Doc<"bookmarks">
+): Promise<Removal | "has_highlights"> {
+	if (b.curiusOrigin === "curius") return "refused";
+	const wasOnHold = b.held?.toCurius === true;
+	if (b.held && wasOnHold) {
+		await ctx.db.patch(b._id, { held: { ...b.held, toCurius: undefined } });
+	}
+	const jobs = (await bookmarkJobs(ctx, b._id)).filter((j) => !isDeletion(j));
+	if (jobs.some(isInFlight)) return "in_flight";
+	await withdraw(ctx, jobs);
+	const result = await removePage(ctx, b.userId, b.urlHash);
+	const wasWaiting = wasOnHold || jobs.length > 0;
+	return result === "refused" && wasWaiting ? "cancelled" : result;
+}
+
+const findBookmark = (ctx: MutationCtx, userId: Id<"users">, urlHash: string) =>
+	ctx.db
+		.query("bookmarks")
+		.withIndex("by_userId_urlHash", (q) =>
+			q.eq("userId", userId).eq("urlHash", urlHash)
+		)
+		.first();
+
+/** A page Gloss may remove from the account connected now, if it is one. */
+async function findRemovable(
+	ctx: MutationCtx,
+	userId: Id<"users">,
+	urlHash: string
+) {
+	const account = (await findConnection(ctx, userId))?.curiusUserId;
+	const page = await findCausedPage(ctx, userId, urlHash, account);
+	return page && (await removesCopies(ctx, userId)) ? page : null;
+}
+
+/**
+ * Queue removing a page from Curius, if it is there only because of Gloss.
+ * `CuriusClient.deletePage` looks again right before, and leaves it alone if
+ * the user has added anything to it there. `refused` also covers a page made
+ * with another account, and sending being off.
+ */
+export async function removePage(
+	ctx: MutationCtx,
+	userId: Id<"users">,
+	urlHash: string
+): Promise<"queued" | "refused" | "has_highlights"> {
+	if (!(await findRemovable(ctx, userId, urlHash))) return "refused";
+	if (await hasHighlightsThere(ctx, userId, urlHash)) return "has_highlights";
+	const jobs = await ctx.db
+		.query("curiusOutbox")
+		.withIndex("by_userId", (q) => q.eq("userId", userId))
+		.collect();
+	const isQueued = jobs.some(
+		(job) => job.kind === "deletePage" && job.urlHash === urlHash
+	);
+	if (!isQueued) {
+		const bookmarkId = (await findBookmark(ctx, userId, urlHash))?._id;
+		await enqueue(ctx, { userId, urlHash, kind: "deletePage", bookmarkId });
+	}
+	return "queued";
+}
+
+/**
+ * A page that stays on Curius although nothing in Gloss put it there on
+ * purpose any more: its last highlight is going, or its bookmark went.
+ * Clients then offer to remove it with `curius.removeCopy({ urlHash })`.
+ */
+export async function findLeftover(
+	ctx: MutationCtx,
+	userId: Id<"users">,
+	urlHash: string
+): Promise<{ urlHash: string } | null> {
+	if (!(await findRemovable(ctx, userId, urlHash))) return null;
+	if (await hasHighlightsThere(ctx, userId, urlHash)) return null;
+	const bookmark = await findBookmark(ctx, userId, urlHash);
+	return bookmark?.toCurius ? null : { urlHash };
 }
 
 /** Forget what is waiting for a user. Returns false if some is left. */

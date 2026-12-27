@@ -7,6 +7,8 @@ import {
 	currentAudience,
 	pageAudiences,
 	READ_LATER,
+	savedPageAudiences,
+	savedWhen,
 	saveRequest,
 } from "./page-audience";
 
@@ -75,6 +77,23 @@ describe("the preselected audience", () => {
 		expect(currentAudience(current, "public-curius")?.label).toBe(
 			"Gloss friends"
 		);
+	});
+});
+
+describe("a saved page", () => {
+	test("isn't offered Curius when it can't go there", () => {
+		const labels = savedPageAudiences(settings(), false).map((a) => a.label);
+		expect(labels).toEqual(["Only me", "Gloss friends", "Anyone"]);
+		expect(savedPageAudiences(settings(), true)).toHaveLength(5);
+	});
+
+	test("says when it was saved, with the year only if it differs", () => {
+		const now = new Date(2026, 11, 27, 12);
+		const on = (...date: [number, number, number]) =>
+			savedWhen(new Date(...date).getTime(), now);
+		expect(on(2026, 11, 27)).toBe("today");
+		expect(on(2026, 2, 3)).not.toContain("2026");
+		expect(on(2025, 2, 3)).toContain("2025");
 	});
 });
 

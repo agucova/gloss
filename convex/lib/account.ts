@@ -104,7 +104,35 @@ export async function purgeBatch(
 	for (const row of tags) await ctx.db.delete(row._id);
 	if (tags.length > 0) return { done: false };
 
+	const unread = await ctx.db
+		.query("unreadComments")
+		.withIndex("by_userId", (q) => q.eq("userId", userId))
+		.take(BATCH * 10);
+	for (const row of unread) await ctx.db.delete(row._id);
+	if (unread.length > 0) return { done: false };
+
+	const aliases = await ctx.db
+		.query("tagAliases")
+		.withIndex("by_userId_name", (q) => q.eq("userId", userId))
+		.take(BATCH * 10);
+	for (const row of aliases) await ctx.db.delete(row._id);
+	if (aliases.length > 0) return { done: false };
+
+	const undos = await ctx.db
+		.query("tagUndos")
+		.withIndex("by_userId", (q) => q.eq("userId", userId))
+		.take(BATCH);
+	for (const row of undos) await ctx.db.delete(row._id);
+	if (undos.length > 0) return { done: false };
+
 	if (!(await clearOutbox(ctx, userId, BATCH * 10))) return { done: false };
+
+	const pages = await ctx.db
+		.query("curiusPages")
+		.withIndex("by_userId_urlHash", (q) => q.eq("userId", userId))
+		.take(BATCH * 10);
+	for (const row of pages) await ctx.db.delete(row._id);
+	if (pages.length > 0) return { done: false };
 
 	const creates = await ctx.db
 		.query("clientCreates")

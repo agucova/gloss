@@ -2,10 +2,11 @@
 	"name": "@gloss/fonts",
 	"version": "0.0.1",
 	"private": true,
+	"license": "OFL-1.1",
+	"sideEffects": [
+		"*.css"
+	],
 	"exports": {
-		"./satoshi.css": "./satoshi/satoshi.css",
-		"./satoshi/*": "./satoshi/*",
-		"./gambarino.css": "./gambarino/gambarino.css",
-		"./gambarino/*": "./gambarino/*"
+		"./fonts.css": "./fonts.css"
 	}
 }

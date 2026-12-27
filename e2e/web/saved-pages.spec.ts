@@ -91,7 +91,7 @@ test("limiting pages to friends says which ones it reveals", async ({
 	}
 	const page = await signIn(ada);
 	await page.goto("/settings");
-	await choose(page, /^Friends only/);
+	await choose(page, /^Gloss friends/);
 	await expect(confirmation(page)).toHaveAccessibleName(
 		"Let only your Gloss friends see 3 saved pages?"
 	);
@@ -120,7 +120,7 @@ test("a long change shows until it is done, also after leaving settings", async 
 		.click();
 
 	await expect(changing(page)).toBeDisabled();
-	await page.getByRole("link", { name: "Friends" }).first().click();
+	await page.getByRole("link", { name: "People" }).first().click();
 	await expect(page).toHaveURL(/\/friends/);
 	await page.goBack();
 	// Still going, or just finished: never missing.

@@ -1,31 +1,56 @@
 /** @jsxImportSource react */
-import type { HomeHost } from "@gloss/dashboard";
+import type { HomeHost, Person } from "@gloss/dashboard";
 
-import { Home, readSnapshot } from "@gloss/dashboard";
-import { useConvexAuth } from "convex/react";
+import { Face, Home, readSnapshot, SearchField } from "@gloss/dashboard";
+import { useConvexAuth, useQuery } from "convex/react";
 import { useState } from "react";
 
+import { api } from "../../../../convex/_generated/api";
 import { Logo } from "../../components/logo";
 import { useSession } from "./session";
+import { SettingsSync } from "./settings-sync";
 
 const WEB_URL = import.meta.env.VITE_WEB_URL || "http://localhost:3001";
 const HOST: HomeHost = { webUrl: WEB_URL, pageTarget: "_self" };
 
-function Header({ signedIn }: { signedIn: boolean }) {
+const NAV = [
+	{ label: "Home", href: WEB_URL, isCurrent: true },
+	{ label: "Library", href: `${WEB_URL}/library`, isCurrent: false },
+	{ label: "People", href: `${WEB_URL}/friends`, isCurrent: false },
+];
+
+/** Looks like the web app's, which is where its links lead. */
+function Header({ me }: { me: Person | undefined }) {
 	return (
-		<header className="mx-auto flex h-14 w-full max-w-4xl items-center justify-between px-4 sm:px-6">
-			<a href={WEB_URL}>
-				<Logo className="-ml-1.5 h-6 w-auto" />
+		<header className="mx-auto flex w-full max-w-[70rem] flex-wrap items-center gap-x-4 gap-y-1 px-5 pt-3 md:gap-x-6 md:px-7 md:pt-5">
+			<a aria-label="Gloss" className="-ml-1.5 shrink-0" href={WEB_URL}>
+				<Logo className="h-7 w-auto" />
 			</a>
-			{signedIn && (
-				<nav className="flex gap-6 text-sm text-muted-foreground">
-					<a className="hover:text-foreground" href={`${WEB_URL}/library`}>
-						Library
+			{me && (
+				<>
+					<nav aria-label="Main" className="flex flex-1 gap-3.5 md:gap-5">
+						{NAV.map(({ label, href, isCurrent }) => (
+							<a
+								aria-current={isCurrent ? "page" : undefined}
+								className="flex min-h-11 items-center text-body text-soft hover:text-ink aria-[current=page]:font-semibold aria-[current=page]:text-ink"
+								href={href}
+								key={label}
+							>
+								{label}
+							</a>
+						))}
+					</nav>
+					<div className="order-last w-full md:order-none md:w-[290px]">
+						<SearchField />
+					</div>
+					<a
+						aria-label="Your profile"
+						className="rounded-full p-0.5"
+						href={me.username ? `${WEB_URL}/u/${me.username}` : WEB_URL}
+					>
+						<Face color="you" person={me} size={32} />
 					</a>
-					<a className="hover:text-foreground" href={`${WEB_URL}/friends`}>
-						Friends
-					</a>
-				</nav>
+				</>
 			)}
 		</header>
 	);
@@ -33,18 +58,15 @@ function Header({ signedIn }: { signedIn: boolean }) {
 
 function SignedOut() {
 	return (
-		<div className="mx-auto w-full max-w-4xl px-4 pt-[18vh] sm:px-6">
-			<h1 className="text-2xl font-medium tracking-tight text-balance">
-				Read closely, together.
+		<div className="mx-auto w-full max-w-[70rem] px-5 pt-[16vh] md:px-7">
+			<h1 className="max-w-[22em] text-[29px]/[1.14] text-balance min-[761px]:text-[36px]/[1.12]">
+				Read closely, together
 			</h1>
-			<p className="mt-3 max-w-[46ch] text-body text-pretty text-muted-foreground">
-				Sign in to see what your friends are marking up, what you meant to read,
-				and everything you've highlighted.
+			<p className="mt-3 max-w-[56ch] text-pretty text-soft">
+				Sign in to see what your friends are marking, what you meant to read,
+				and everything you’ve highlighted.
 			</p>
-			<a
-				className="mt-7 inline-flex h-10 items-center rounded-lg bg-foreground px-4 text-sm font-medium text-background transition-opacity hover:opacity-90"
-				href={`${WEB_URL}/login`}
-			>
+			<a className="g-button g-button-main mt-6" href={`${WEB_URL}/login`}>
 				Sign in
 			</a>
 		</div>
@@ -62,9 +84,13 @@ export default function App() {
 	const snapshot =
 		signedOut || (userId && cached?.userId !== userId) ? null : cached;
 
+	const live = session.status === "signed-in" && isAuthenticated;
+	const me = useQuery(api.users.getMe, live ? {} : "skip") ?? snapshot?.me;
+
 	return (
-		<div className="min-h-screen bg-background">
-			<Header signedIn={Boolean(userId ?? snapshot)} />
+		<div className="min-h-screen">
+			{live && <SettingsSync />}
+			<Header me={signedOut ? undefined : me} />
 			<main>
 				{signedOut ? (
 					<SignedOut />
@@ -72,7 +98,7 @@ export default function App() {
 					(snapshot || session.status !== "checking") && (
 						<Home
 							host={HOST}
-							live={session.status === "signed-in" && isAuthenticated}
+							live={live}
 							offline={session.status === "unreachable"}
 							persist
 							snapshot={snapshot}

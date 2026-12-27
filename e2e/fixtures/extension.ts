@@ -120,6 +120,36 @@ export async function getExtensionId(context: BrowserContext): Promise<string> {
 	return id;
 }
 
+/**
+ * Stop the extension's background worker, as Chrome does when it is idle.
+ *
+ * Chrome starts it again at once if something is waiting for it, often within a
+ * millisecond, so its status page may never show "STOPPED". The events that
+ * page is drawn from do include every stop.
+ */
+export async function stopWorker(context: BrowserContext): Promise<void> {
+	const id = await getExtensionId(context);
+	const page = await context.newPage();
+	const session = await context.newCDPSession(page);
+	const stopped = new Promise<void>((resolve) => {
+		session.on("ServiceWorker.workerVersionUpdated", ({ versions }) => {
+			const isStopped = versions.some(
+				({ scriptURL, runningStatus }) =>
+					scriptURL.startsWith(`chrome-extension://${id}/`) &&
+					runningStatus === "stopped"
+			);
+			if (isStopped) resolve();
+		});
+	});
+	await page.goto("chrome://serviceworker-internals");
+	const stop = page.getByRole("button", { name: "Stop" }).first();
+	await expect(stop).toBeVisible();
+	await session.send("ServiceWorker.enable");
+	await stop.click();
+	await stopped;
+	await page.close();
+}
+
 export const test = base.extend<{
 	/**
 	 * What curius.app resolves to in the browser. A test fails if anything calls

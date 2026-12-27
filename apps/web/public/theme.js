@@ -13,5 +13,5 @@
 	const root = document.documentElement;
 	root.classList.toggle("dark", dark);
 	root.style.colorScheme = dark ? "dark" : "light";
-	root.style.background = dark ? "#0a0a0a" : "#fff";
+	root.style.background = dark ? "#1a1816" : "#faf8f2";
 })();

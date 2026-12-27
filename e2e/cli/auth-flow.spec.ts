@@ -12,7 +12,9 @@ async function openConsentScreen(cli: CliHandle, page: Page): Promise<void> {
 	const [, url] = await cli.waitForStdout(/visit:\s*(https?:\/\/\S+)/);
 	if (!url) throw new Error("The CLI printed no sign-in address");
 	await page.goto(url);
-	await expect(page.getByRole("heading", { name: /Gloss CLI/ })).toBeVisible();
+	await expect(
+		page.getByRole("heading", { name: /let the gloss command line/i })
+	).toBeVisible();
 }
 
 test("approving a login saves a key that works", async ({
@@ -24,7 +26,7 @@ test("approving a login saves a key that works", async ({
 	const login = spawnCli(["auth", "login", "--no-browser"], { configDir });
 	const page = await signIn(ada);
 	await openConsentScreen(login, page);
-	await page.getByRole("button", { name: "Approve" }).click();
+	await page.getByRole("button", { name: "Allow", exact: true }).click();
 	expect(await login.waitForExit()).toBe(0);
 	await expect(page.getByRole("heading", { name: "Signed in" })).toBeVisible();
 	expect(readConfigFrom(configDir).apiKey).toMatch(/^gloss_sk_[0-9a-f]{32}$/);
@@ -43,7 +45,7 @@ test("denying a login saves nothing", async ({ newUser, signIn }) => {
 	const login = spawnCli(["auth", "login", "--no-browser"], { configDir });
 	const page = await signIn(await newUser("Ada"));
 	await openConsentScreen(login, page);
-	await page.getByRole("button", { name: "Deny" }).click();
+	await page.getByRole("button", { name: "Don't allow" }).click();
 	expect(await login.waitForExit()).not.toBe(0);
 	expect(login.stderr()).toMatch(/denied/i);
 	expect(readConfigFrom(configDir).apiKey).toBeUndefined();

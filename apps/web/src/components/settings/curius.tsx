@@ -8,6 +8,8 @@ import { useMutation, useQuery } from "convex/react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
+import { RemovalWarning } from "@/components/settings/curius-removals";
+import { SettingRow, SettingsSection } from "@/components/settings/layout";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { ConfirmDialog, Dialog } from "@/components/ui/dialog";
 import { errorMessage } from "@/lib/errors";
@@ -28,15 +30,12 @@ export function CuriusSettings() {
 
 function LoadFailed() {
 	return (
-		<section aria-labelledby="curius-heading" id="curius">
-			<h2 className="text-base font-medium text-foreground" id="curius-heading">
-				Curius
-			</h2>
-			<p className="mt-1 text-sm text-muted-foreground">
+		<SettingsSection id="curius" title="Curius">
+			<p className="text-body">
 				These settings didn't load. Reload the page to try again. Everything you
 				imported is still in Gloss.
 			</p>
-		</section>
+		</SettingsSection>
 	);
 }
 
@@ -56,32 +55,23 @@ function CuriusSection() {
 	if (!status) return null;
 
 	return (
-		<section
-			aria-labelledby="curius-heading"
-			className="scroll-mt-8"
-			id="curius"
-			ref={sectionRef}
-		>
-			<h2 className="text-base font-medium text-foreground" id="curius-heading">
-				Curius
-			</h2>
+		<SettingsSection id="curius" ref={sectionRef} title="Curius">
 			{status.connected ? (
 				<Connected connection={status} />
 			) : (
-				<div className="mt-1 flex flex-col items-start gap-3 sm:flex-row sm:justify-between sm:gap-8">
-					<p className="text-sm text-muted-foreground">
-						Your pages and highlights come to Gloss, and your friends'
-						highlights show up as you read.
-					</p>
+				<SettingRow
+					description="Your pages and highlights come to Gloss, and your friends' highlights show up as you read."
+					title="Bring your Curius library"
+				>
 					<Link
-						className={buttonVariants({ variant: "outline" })}
+						className={cn(buttonVariants({ variant: "outline" }), "self-start")}
 						to="/connect/curius"
 					>
 						Connect Curius
 					</Link>
-				</div>
+				</SettingRow>
 			)}
-		</section>
+		</SettingsSection>
 	);
 }
 
@@ -103,6 +93,7 @@ function Connected({ connection }: { connection: Connection }) {
 	const importLine = undoing
 		? "Removing what you imported…"
 		: describeImport(connection, cannotImport);
+	const isUpToDate = !pause && !isRefused && !importLine && sync.removing === 0;
 	const hasImports = importedCounts.pages + importedCounts.highlights > 0;
 	const onOpenChange = (isOpen: boolean) => {
 		if (!isOpen) setOpen(undefined);
@@ -120,20 +111,17 @@ function Connected({ connection }: { connection: Connection }) {
 	}
 
 	return (
-		<div className="mt-1 space-y-4">
-			<div
-				aria-live="polite"
-				className="space-y-1 text-sm text-muted-foreground"
-			>
+		<div className="space-y-5">
+			<div aria-live="polite" className="space-y-1 text-body">
 				<p>
 					Connected as {connection.name}, @{connection.handle}.
-					{!pause && !isRefused && !importLine && " Up to date."}
+					{isUpToDate && " Up to date."}
 				</p>
 				{importLine && <p>{importLine}</p>}
 				{isRefused && <p>{REFUSED_NOTICE}</p>}
 				{missing.length > 0 && !isImporting && !undoing && (
 					<button
-						className="rounded-sm text-foreground underline underline-offset-4 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+						className="g-text-button"
 						onClick={() => setOpen("missing")}
 						type="button"
 					>
@@ -142,7 +130,7 @@ function Connected({ connection }: { connection: Connection }) {
 				)}
 			</div>
 
-			{pause && <PauseDetails {...pause} />}
+			{pause && <PauseDetails pause={pause} />}
 			{/* Off until Curius accepts saves from Gloss, and unmentioned till then. */}
 			{connection.savingToCurius && (
 				<SendNewSaves on={connection.sendNewSaves === true} />
@@ -177,7 +165,7 @@ function Connected({ connection }: { connection: Connection }) {
 
 			{/* A login that has ended is deleted, so there is none to mention. */}
 			{pause?.cause !== "login" && (
-				<p className="text-xs text-muted-foreground">
+				<p className="g-details">
 					Gloss keeps your Curius login session, encrypted, until you
 					disconnect.
 				</p>
@@ -192,7 +180,7 @@ function Connected({ connection }: { connection: Connection }) {
 			</Dialog>
 			<ConfirmDialog
 				confirmLabel="Remove"
-				description={`This removes ${count(importedCounts.pages, "page")} and ${count(importedCounts.highlights, "highlight")} from Gloss. Anything you've since tagged, commented on or saved again stays. Your Curius library isn't touched.`}
+				description={`This removes ${count(importedCounts.pages, "page")} and ${count(importedCounts.highlights, "highlight")} from Gloss, and any comments that came with them. Anything you've since tagged, commented on or saved again stays. Your Curius library isn't touched.`}
 				onConfirm={async () => {
 					try {
 						await undoImport({});
@@ -207,7 +195,16 @@ function Connected({ connection }: { connection: Connection }) {
 			/>
 			<ConfirmDialog
 				confirmLabel="Disconnect"
-				description={`This deletes Gloss's access to your Curius account. Your imported library stays in Gloss, and everything on Curius stays there. You'll stop seeing friends who are only on Curius.${unsentWarning(sync.waiting + heldSaves)}`}
+				description={
+					<>
+						This deletes Gloss's access to your Curius account. Your imported
+						library stays in Gloss, and everything on Curius stays there. You'll
+						stop seeing friends who are only on Curius.
+						<RemovalWarning action="disconnect" removing={sync.removing} />
+						{/* `waiting` counts removals too, and those aren't saves. */}
+						<UnsentWarning saves={sync.waiting - sync.removing + heldSaves} />
+					</>
+				}
 				onConfirm={async () => {
 					try {
 						await disconnect({});
@@ -225,31 +222,31 @@ function Connected({ connection }: { connection: Connection }) {
 }
 
 /** Null while syncing works. "not_permitted" is about saving, not reading. */
-function pauseOf({ state, waiting, since }: Connection["sync"]) {
+function pauseOf({ state, waiting, removing, since }: Connection["sync"]) {
 	if (state === "ok" || state === "not_permitted") return null;
-	return { cause: state, waiting, since };
+	return { cause: state, waiting, removing, since };
 }
 
 /** Stays for as long as the pause does, unlike the dismissible notices. */
 function PauseDetails({
-	cause,
-	waiting,
-	since,
-}: NonNullable<ReturnType<typeof pauseOf>>) {
-	const { text, link } = pauseNotice({ cause, waiting });
-	const began = new Date(since).toLocaleString(undefined, {
+	pause,
+}: {
+	pause: NonNullable<ReturnType<typeof pauseOf>>;
+}) {
+	const { text, link } = pauseNotice(pause);
+	const began = new Date(pause.since).toLocaleString(undefined, {
 		dateStyle: "medium",
 		timeStyle: "short",
 	});
 
 	return (
-		<div className="rounded-lg border border-border p-4 text-sm">
-			<p className="text-foreground">{text}</p>
-			<p className="mt-1 text-muted-foreground">
+		<div className="rounded-lg bg-wash px-4 py-3.5 text-body">
+			<p>{text}</p>
+			<p className="g-details mt-1">
 				Since {began}. Friends' highlights from Curius may be out of date.
 			</p>
 			{/* The other causes link back to this very section. */}
-			{cause === "login" && (
+			{pause.cause === "login" && (
 				<Link
 					className={cn(
 						buttonVariants({ size: "sm", variant: "outline" }),
@@ -260,6 +257,19 @@ function PauseDetails({
 					{link.label}
 				</Link>
 			)}
+			{link.href.startsWith("https://") && (
+				<a
+					className={cn(
+						buttonVariants({ size: "sm", variant: "outline" }),
+						"mt-3"
+					)}
+					href={link.href}
+					rel="noopener"
+					target="_blank"
+				>
+					{link.label}
+				</a>
+			)}
 		</div>
 	);
 }
@@ -268,11 +278,17 @@ function SendNewSaves({ on }: { on: boolean }) {
 	const setSendNewSaves = useMutation(api.curius.setSendNewSaves);
 
 	return (
-		<div className="flex items-start gap-3">
+		<SettingRow
+			description="Anyone can see them there."
+			htmlFor="curius-send"
+			inline
+			title="New saves also go to Curius"
+		>
 			<input
+				aria-checked={on}
 				aria-describedby="curius-send-description"
 				checked={on}
-				className="mt-0.5 size-4 accent-foreground"
+				className="g-switch"
 				id="curius-send"
 				onChange={async (event) => {
 					try {
@@ -281,20 +297,10 @@ function SendNewSaves({ on }: { on: boolean }) {
 						toast.error(errorMessage(error, "Couldn't save that change."));
 					}
 				}}
+				role="switch"
 				type="checkbox"
 			/>
-			<div>
-				<label className="text-sm text-foreground" htmlFor="curius-send">
-					New saves also go to Curius
-				</label>
-				<p
-					className="text-xs text-muted-foreground"
-					id="curius-send-description"
-				>
-					Anyone can see them there.
-				</p>
-			</div>
-		</div>
+		</SettingRow>
 	);
 }
 
@@ -315,10 +321,8 @@ function HeldSaves({ total }: { total: number }) {
 	}
 
 	return (
-		<div className="rounded-lg border border-border p-4 text-sm">
-			<p className="text-foreground">
-				{count(total, "older save")} didn't make it to Curius.
-			</p>
+		<div className="rounded-lg bg-wash px-4 py-3.5 text-body">
+			<p>{count(total, "older save")} didn't make it to Curius.</p>
 			<div className="mt-3 flex flex-wrap gap-2">
 				<Button
 					disabled={resolving}
@@ -344,7 +348,10 @@ function HeldSaves({ total }: { total: number }) {
 const MISSING_REASONS = {
 	address: "We couldn't read its address",
 	empty: "The highlight was empty",
-	comment: "Gloss doesn't import comments",
+	comment: "It has someone else's comment, or one we couldn't read",
+	tag: "We couldn't read one of its tags",
+	audience:
+		"More people can see this in Gloss than you chose for the import, so its Curius comments and tags weren't added",
 } as const;
 
 function MissingItems({
@@ -356,19 +363,17 @@ function MissingItems({
 }) {
 	return (
 		<>
-			<ul className="divide-y divide-border/60">
+			<ul className="divide-y divide-rule">
 				{items.map(({ url, reason }, index) => (
 					// oxlint-disable-next-line react/no-array-index-key -- a fixed list whose addresses can repeat
-					<li className="py-2 text-sm" key={index}>
-						<p className="break-all text-foreground">{url || "No address"}</p>
-						<p className="text-xs text-muted-foreground">
-							{MISSING_REASONS[reason]}
-						</p>
+					<li className="py-2 text-body" key={index}>
+						<p className="break-all">{url || "No address"}</p>
+						<p className="g-details">{MISSING_REASONS[reason]}</p>
 					</li>
 				))}
 			</ul>
 			{total > items.length && (
-				<p className="mt-3 text-xs text-muted-foreground">
+				<p className="g-details mt-3">
 					And {(total - items.length).toLocaleString()} more.
 				</p>
 			)}
@@ -380,11 +385,15 @@ function count(value: number, noun: string) {
 	return `${value.toLocaleString()} ${noun}${value === 1 ? "" : "s"}`;
 }
 
-function unsentWarning(waiting: number) {
-	if (waiting === 0) return "";
-	return waiting === 1
-		? " 1 save that hasn't reached Curius won't be sent."
-		: ` ${waiting.toLocaleString()} saves that haven't reached Curius won't be sent.`;
+function UnsentWarning({ saves }: { saves: number }) {
+	if (saves === 0) return null;
+	return (
+		<span className="mt-3 block">
+			{saves === 1
+				? "1 save that hasn't reached Curius won't be sent."
+				: `${saves.toLocaleString()} saves that haven't reached Curius won't be sent.`}
+		</span>
+	);
 }
 
 function describeImport(

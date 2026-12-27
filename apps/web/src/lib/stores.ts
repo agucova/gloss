@@ -1,6 +1,9 @@
 export interface Store {
 	name: string;
-	/** Null until the listing is public; the install page then says so. */
+	/**
+	 * Null until the listing is public. Setting it is all it takes to change what
+	 * the landing and install pages say.
+	 */
 	url: string | null;
 }
 

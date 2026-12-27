@@ -1,4 +1,4 @@
-import type { BrowserContext, Worker } from "@playwright/test";
+import type { BrowserContext } from "@playwright/test";
 
 import { createHash } from "node:crypto";
 
@@ -9,32 +9,9 @@ import {
 	expectHighlights,
 	openArticle,
 } from "../fixtures/highlights";
+import { readSent, record } from "../fixtures/traffic";
 
 const PASSAGE = "Knowledge workers often";
-
-type Recorder = typeof globalThis & { sent: string[] };
-
-/** Keep a copy of everything the extension's worker sends from now on. */
-async function record(worker: Worker): Promise<void> {
-	await worker.evaluate(() => {
-		const scope = globalThis as Recorder;
-		scope.sent = [];
-		const { fetch } = scope;
-		scope.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-			const request = new Request(input, init);
-			scope.sent.push(`${request.url} ${await request.clone().text()}`);
-			return fetch(request);
-		}) as typeof fetch;
-		const { send } = WebSocket.prototype;
-		WebSocket.prototype.send = function (data) {
-			scope.sent.push(String(data));
-			send.call(this, data);
-		};
-	});
-}
-
-const readSent = (worker: Worker) =>
-	worker.evaluate(() => (globalThis as Recorder).sent.join("\n"));
 
 async function getWorker(context: BrowserContext) {
 	return (

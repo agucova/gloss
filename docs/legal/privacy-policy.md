@@ -20,8 +20,12 @@ If you have questions, contact us at **hello@gloss.space**.
   open**, so it can show the highlights there. From version 0.2.1 it sends a
   short code calculated from the page's address, not the address itself. Our
   code does not store or log these codes, so we do **not** keep your browsing
-  history. This does not happen on local and private-network pages, or on sites
-  where you turn Gloss off. Older versions send the address. See §4.
+  history. This does not happen in private windows, on local and
+  private-network pages, or on sites where you turn Gloss off. Older versions
+  send the address. See §4.
+- **Pressing the Gloss button in your browser's toolbar saves the page you are
+  on**, for the audience you chose for saved pages. You can undo it there. See
+  §4.
 - We store only what the Service needs to function: your account details, the
   highlights, bookmarks, and comments you create, and the addresses of the
   pages they are on.
@@ -118,15 +122,20 @@ When you create an account, we collect:
   account, or Curius ends the session, and use it only to:
   - import your library;
   - show you who you follow there and what they saved recently;
-  - save new items to your Curius account, as described below, and remove
-    highlights that Gloss saved there.
+  - save new items to your Curius account, as described below, and, when
+    you ask, remove what Gloss saved there.
 
   **What we store from Curius.** Your Curius user ID, handle, and display name;
-  the pages, tags, and highlights in your library, which become ordinary Gloss
-  bookmarks and highlights marked as imported; the list of people you follow
-  there; and a copy of their recent activity, **including their Curius names and
+  the pages, tags, highlights, and notes in your library, and your own comments
+  on them, which become ordinary Gloss items marked as imported; the list of
+  people you follow there; and a copy of their recent activity, **including their Curius names and
   handles, the pages they saved, and the text they highlighted**. Only you can
   see that copy. Each refresh replaces it, and it is deleted after 14 days without one.
+
+  You choose who can see the pages and highlights you import. Anyone who can see
+  a page can see its tags, and anyone who can see a highlight can see your
+  comments on it. Notes on pages stay visible only to you. We do not import
+  comments other people wrote.
 
   **Saving to Curius too.** Once you confirm, new saves in Gloss also go to
   your Curius account. This is on by default: the connect screen says so and
@@ -138,17 +147,23 @@ When you create an account, we collect:
   or highlight yourself. Curius's own terms and privacy practices apply to what is saved
   there.
 
-  **Removing things from Curius.** While saving to Curius is on, deleting a
-  highlight in Gloss also removes the copy Gloss saved there. Gloss cannot
-  remove saved pages from Curius, and never removes anything you put there
-  yourself. For those, use Curius.
+  **Removing things from Curius.** Gloss can remove only pages and highlights
+  that it saved there itself, while your Curius account is connected. You can
+  turn off saving to Curius and still remove what was saved before. Deleting a
+  highlight in Gloss also removes that copy. Deleting a page in Gloss does not
+  remove it from Curius by itself; Gloss offers to do that separately. Removal
+  is not immediate: a copy stays public until Curius has deleted it, which takes
+  longer if Curius cannot be reached or your session there has ended. Gloss
+  leaves a page alone if you have since added anything to it on Curius, and
+  never removes anything you put there yourself.
 
   **Being found.** People who follow you on Curius and have connected it to
   Gloss can see that you are on Gloss, unless your Gloss profile is private.
   This does not make you friends or show them anything else.
 
   **Disconnecting** also deletes your Curius account details, the list of people
-  you follow, the copy of their activity, and anything still waiting to be sent.
+  you follow, the copy of their activity, and anything still waiting to be sent
+  to Curius or removed from it.
   Items you imported stay in your Gloss library until you remove them, and items
   already on Curius stay there.
 
@@ -163,7 +178,7 @@ When you create an account, we collect:
 ### 3.8 What we do **not** collect
 
 - We do **not** store the addresses of pages you visit unless you highlight,
-  bookmark, or comment on them. To look up highlights, we receive a short code
+  save, or comment on them. Pressing the toolbar button saves a page; see §4. To look up highlights, we receive a short code
   for each page, or its address from older versions of the extension; see §4.
 - We do **not** collect keystrokes, mouse movements, form contents, or page
   contents beyond the specific text you highlight.
@@ -204,7 +219,7 @@ page.
 - **This is not anonymous.** The request comes from your account. If you or your
   friends have highlighted a page with that code, someone with access to our
   server could guess that you were on it. We do learn which page it is when you
-  save it, highlight it, comment on it, or open the notes on a highlight.
+  save it, which includes pressing the toolbar button, highlight it, comment on it, or open the notes on a highlight.
 - **What we do with the codes.** We use them to answer, and our code does not
   store them, log them, or build a history from them. Curius is not told which
   pages you open.
@@ -213,7 +228,7 @@ page.
   failed. They are not meant to contain what was asked, but an error message
   could include it.
 - **When it does not happen.** The extension sends nothing while you are signed
-  out, on sites where you turned Gloss off, for pages on your own
+  out, in private windows, on sites where you turned Gloss off, for pages on your own
   computer or a private network, recognized by their address, or for addresses
   that contain a username or password. An internal site on an ordinary public
   domain name cannot be recognized this way.
@@ -221,14 +236,32 @@ page.
   out to stop it everywhere.
 - **Older versions.** All of this applies from version 0.2.1. Earlier versions,
   such as 0.1.0 for Firefox, send the page's full address instead of a code, and
-  also do so when you are signed out and on local and private-network pages. Our
+  also do so when you are signed out, in private windows, and on local and private-network pages. Our
   code does not store or log those addresses either. If you connected Curius in
   an older version, it also asks Curius about each page you open. Turning Gloss
   off for a site stops this there. Update the extension to stop it everywhere.
 
+**Saving with the toolbar button.** From version 0.2.1, pressing the Gloss button
+in your browser's toolbar while you are signed in saves the page you are on, with
+its address, title, description, site name, and links to its images. For the first
+30 seconds only you can see it, so you can undo it. After that it is shared with
+the audience shown, which comes from your settings. In new accounts that is your
+Gloss friends. Pages you save by
+pressing "Save page" are shared at once, except in private windows and on private
+networks, where they start out visible only to you.
+
+Nothing is saved this way while you are signed out, on sites where you turned
+Gloss off, in private windows, on your own computer or a private network, or if
+you saved the page before.
+
+**Private windows.** In private windows, where Gloss runs only if you allow it, it
+does not look up pages, load your friends' activity, or save anything by itself.
+If you highlight or save something there, it is stored in your account, and only
+you can see it unless you choose otherwise. This applies from version 0.2.1.
+
 The extension does **not** send us the content of pages you visit. Apart from the
-lookups above, it sends us page information only when you create a highlight,
-bookmark, or comment.
+lookups above, it sends us page information only when you save a page, highlight,
+or comment.
 
 ## 5. How we use your information
 

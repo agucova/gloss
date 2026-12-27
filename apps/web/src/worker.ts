@@ -12,7 +12,7 @@ interface Env {
 /** Mirrors `src/routes`. worker.test.ts fails when the two disagree. */
 const APP_ROUTES = [
 	/^\/$/,
-	/^\/(friends|install|library|login|privacy|profile|read-later|settings|terms|welcome)$/,
+	/^\/(friends|install|library|login|privacy|profile|read-later|settings|tags|terms|welcome)$/,
 	/^\/u\/[^/]+$/,
 	/^\/cli\/authorize$/,
 	/^\/connect\/curius$/,

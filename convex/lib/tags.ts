@@ -23,7 +23,7 @@ const SYSTEM_TAG_COLORS = {
 
 export type SystemTag = keyof typeof SYSTEM_TAG_COLORS;
 
-function isSystemTag(name: string): name is SystemTag {
+export function isSystemTag(name: string): name is SystemTag {
 	return Object.hasOwn(SYSTEM_TAG_COLORS, name);
 }
 
@@ -34,6 +34,51 @@ export function findTag(ctx: Ctx, userId: Id<"users">, name: string) {
 			q.eq("userId", userId).eq("name", name.trim().toLowerCase())
 		)
 		.first();
+}
+
+/** Let imports use this name again: the user has a tag called that. */
+export async function clearAlias(
+	ctx: MutationCtx,
+	userId: Id<"users">,
+	name: string
+) {
+	const alias = await findAlias(ctx, userId, name);
+	if (alias) await ctx.db.delete(alias._id);
+}
+
+function findAlias(ctx: Ctx, userId: Id<"users">, name: string) {
+	return ctx.db
+		.query("tagAliases")
+		.withIndex("by_userId_name", (q) => q.eq("userId", userId).eq("name", name))
+		.first();
+}
+
+/**
+ * What the user calls these tags now. Ones they renamed or merged get the new
+ * name, and ones they removed are left out.
+ */
+export async function currentTagNames(
+	ctx: Ctx,
+	userId: Id<"users">,
+	names: string[]
+): Promise<string[]> {
+	const current = new Set<string>();
+	for (const original of names) {
+		let name: string | undefined = original.trim().toLowerCase();
+		const passed = new Set<string>();
+		while (name && !passed.has(name)) {
+			passed.add(name);
+			const alias: Doc<"tagAliases"> | null = await findAlias(
+				ctx,
+				userId,
+				name
+			);
+			if (!alias) break;
+			name = alias.to;
+		}
+		if (name) current.add(name);
+	}
+	return [...current];
 }
 
 export async function getOrCreateTags(
@@ -53,6 +98,7 @@ export async function getOrCreateTags(
 	for (const name of unique) {
 		assertMaxLength("Tag", name, LIMITS.tagName);
 		const existing = await findTag(ctx, userId, name);
+		if (!existing) await clearAlias(ctx, userId, name);
 		ids.push(
 			existing?._id ??
 				(await ctx.db.insert("tags", {
@@ -93,6 +139,10 @@ export async function withTags(
 		...(await presentItem(ctx, bookmark, isOwner)),
 		visibility: owner ? bookmarkVisibility(bookmark, owner) : undefined,
 		audienceSetAt: undefined,
+		held:
+			isOwner && bookmark.held
+				? { visibility: bookmark.held.visibility, until: bookmark.held.until }
+				: undefined,
 		note: isOwner ? bookmark.note : undefined,
 		tags: isOwner ? tags : tags.filter((t) => !t.isSystem),
 	};

@@ -49,6 +49,8 @@ export interface Highlight {
 	selector: AnnotationSelector;
 	/** Painted as `::highlight(gloss-<style>)`; the app supplies the CSS. */
 	style: string;
+	/** Emphasis is painted as `gloss-<emphasis>-<suffix>` instead, if set. */
+	emphasisSuffix?: string;
 	metadata?: Record<string, unknown>;
 }
 

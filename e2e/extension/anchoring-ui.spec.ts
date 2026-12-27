@@ -30,6 +30,19 @@ async function addNote(
 	await user.client.mutation(api.comments.create, { highlightId, content });
 }
 
+/** Where the lines of the page's first highlight are. */
+const passageBox = (page: Page) =>
+	page.evaluate(() => {
+		const names = [...CSS.highlights.keys()].filter((name) =>
+			/^gloss-(own|friend)/.test(name)
+		);
+		const [range] = names.flatMap((name) => [
+			...(CSS.highlights.get(name) ?? []),
+		]) as Range[];
+		const { top, bottom } = range!.getBoundingClientRect();
+		return { top, bottom };
+	});
+
 /** Whether a highlight that is not saved yet is shown. */
 const unsavedTexts = (page: Page) =>
 	page.evaluate(() =>
@@ -82,7 +95,7 @@ test("a note can mention a friend and be replied to", async ({
 	await page.keyboard.type("Agreed, @Ben");
 	await panel.getByRole("option", { name: ben.name }).click();
 	await expect(input).toHaveValue(`Agreed, @${ben.name} `);
-	await page.keyboard.press("Enter");
+	await page.keyboard.press("ControlOrMeta+Enter");
 	await expect(panel.getByRole("article")).toHaveCount(2);
 
 	const notes = await ada.client.query(api.comments.getForHighlight, {
@@ -102,13 +115,42 @@ test("a note can be written while the highlight is being saved", async ({
 	await signIn(context, ada);
 	await openArticle(page, articleUrl());
 	await selectText(page, PASSAGE);
-	await page.getByRole("button", { name: "Add a note" }).click();
+	await page.getByRole("button", { name: "Comment", exact: true }).click();
 	await page.keyboard.type("Typed at once");
 	const panel = page.getByRole("dialog", { name: "Highlight by you" });
 	await expect(panel.getByRole("button", { name: "Send" })).toBeEnabled();
 	await expect(panel.getByRole("textbox")).toHaveValue("Typed at once");
-	await page.keyboard.press("Enter");
+	await page.keyboard.press("ControlOrMeta+Enter");
 	await expect(panel.getByRole("article")).toContainText("Typed at once");
+});
+
+test("a comment sent before its highlight is saved goes out after it", async ({
+	context,
+	page,
+	newUser,
+}) => {
+	const ada = await newUser("Ada");
+	await signIn(context, ada);
+	const url = articleUrl();
+	await openArticle(page, url);
+	const release = Promise.withResolvers<void>();
+	await context.route(`${CONVEX_URL}/api/mutation`, async (route) => {
+		if (route.request().postData()?.includes("highlights:create")) {
+			await release.promise;
+		}
+		await route.continue();
+	});
+	await selectText(page, PASSAGE);
+	await page.getByRole("button", { name: "Comment", exact: true }).click();
+	await page.keyboard.type("Sent too soon");
+	await page.keyboard.press("ControlOrMeta+Enter");
+	const panel = page.getByRole("dialog", { name: "Highlight by you" });
+	await expect(panel.getByRole("button", { name: "Sending" })).toBeDisabled();
+	expect(await highlightsOn(ada, url)).toEqual([]);
+
+	release.resolve();
+	await expect(panel.getByRole("article")).toContainText("Sent too soon");
+	await expect(panel.getByRole("textbox")).toHaveValue("");
 });
 
 test("the audience can be changed on the page", async ({
@@ -162,11 +204,16 @@ test("notes show beside the text, and the indicator moves", async ({
 	await addNote(ada, highlight._id, "Remember this");
 	await openArticle(page, url);
 
-	const indicator = page.getByRole("button", { name: "1 note on this page" });
+	const indicator = page.getByRole("button", {
+		name: "1 comment on this page",
+	});
 	const note = page.getByRole("button", { name: /Remember this/ });
 	await expect(indicator).toBeVisible();
 	await expect(note).toHaveCount(0);
 	await indicator.click();
+	const list = page.getByRole("dialog", { name: "Highlights on this page" });
+	await list.getByRole("switch", { name: "Show comments beside" }).check();
+	await list.getByRole("button", { name: "Close" }).click();
 	await expect(note).toBeVisible();
 
 	const drag = async (x: number, y: number) => {
@@ -185,6 +232,7 @@ test("notes show beside the text, and the indicator moves", async ({
 		})
 		.toEqual({ left: true, bottom: true });
 	// Dragging is not a click.
+	await expect(list).toHaveCount(0);
 	await expect(note).toBeVisible();
 
 	await page.reload();
@@ -202,7 +250,7 @@ test("notes show beside the text, and the indicator moves", async ({
 	await expect(page.locator("#gloss-root")).toHaveCount(0);
 });
 
-test("a thread sits beside the text, or by the line if there is no room", async ({
+test("a thread sits beside the text, or below it if there is no room", async ({
 	context,
 	page,
 	newUser,
@@ -231,7 +279,9 @@ test("a thread sits beside the text, or by the line if there is no room", async 
 		if (box.x + box.width <= column.x) return "left";
 		expect(box.x).toBeGreaterThanOrEqual(0);
 		expect(box.x + box.width).toBeLessThanOrEqual(width);
-		return "by the line";
+		const passage = await passageBox(page);
+		expect(box.y).toBeGreaterThanOrEqual(passage.bottom);
+		return "below";
 	};
 	await page.evaluate(() => {
 		const sidebar = document.createElement("aside");
@@ -245,8 +295,8 @@ test("a thread sits beside the text, or by the line if there is no room", async 
 	expect(await layout(`${centered} aside { right: 20px }`, 1280)).toBe("left");
 	expect(
 		await layout("article { width: 700px } aside { right: 0 }", 1100)
-	).toBe("by the line");
-	expect(await layout("aside { display: none }", 390)).toBe("by the line");
+	).toBe("below");
+	expect(await layout("aside { display: none }", 390)).toBe("below");
 });
 
 test("a site that is turned off is never looked up", async ({
@@ -323,7 +373,7 @@ test("looking a page up does not say which page it is", async ({
 	await expectHighlights(page, [PASSAGE]);
 	// The note arrived along with the highlight.
 	await expect(
-		page.getByRole("button", { name: "1 note on this page" })
+		page.getByRole("button", { name: "1 comment on this page" })
 	).toBeVisible();
 	await page.waitForTimeout(1500);
 
@@ -363,9 +413,12 @@ test("a thread too long to send along loads when it is opened", async ({
 		);
 	}
 	await openArticle(page, url);
-	await page.getByRole("button", { name: "0+ notes on this page" }).click();
-	await page.getByRole("button", { name: "Open to load notes" }).click();
+	await expect(
+		page.getByRole("button", { name: "0+ comments on this page" })
+	).toBeVisible();
+	await page.getByRole("button", { name: "Open to load comments" }).click();
 	const panel = page.getByRole("dialog", { name: "Highlight by you" });
+	await panel.getByRole("button", { name: "Show 49 earlier comments" }).click();
 	await expect(panel.getByRole("article")).toHaveCount(54);
 });
 
@@ -475,7 +528,7 @@ test("a note that fails to send is not lost", async ({
 	await goOffline(context);
 	const input = panel.getByRole("textbox");
 	await input.fill("Do not lose me");
-	await input.press("Enter");
+	await input.press("ControlOrMeta+Enter");
 	await expect(panel.getByRole("alert")).not.toBeEmpty({ timeout: 20_000 });
 	await expect(input).toHaveValue("Do not lose me");
 
@@ -483,7 +536,7 @@ test("a note that fails to send is not lost", async ({
 	await context.setOffline(false);
 	await openHighlight(page, PASSAGE);
 	await expect(input).toHaveValue("Do not lose me");
-	await input.press("Enter");
+	await input.press("ControlOrMeta+Enter");
 	await expect(panel.getByRole("article")).toContainText("Do not lose me");
 });
 
@@ -523,7 +576,7 @@ test("saving again after a lost answer makes no second copy", async ({
 	const lostNote = await loseAnswer("comments:create");
 	const panel = await openHighlight(page, PASSAGE);
 	await panel.getByRole("textbox").fill("Only once");
-	await page.keyboard.press("Enter");
+	await page.keyboard.press("ControlOrMeta+Enter");
 	await expect(panel.getByRole("alert")).not.toBeEmpty();
 	expect(lostNote()).toBe(true);
 	await panel.getByRole("button", { name: "Send" }).click();
@@ -605,4 +658,34 @@ test("a highlight made on one article is not carried to the next", async ({
 	await expectHighlights(page, []);
 	await page.goBack();
 	await expectHighlights(page, [PASSAGE]);
+});
+
+test("highlighting, commenting and deleting work without https", async ({
+	context,
+	page,
+	newUser,
+}) => {
+	const ada = await newUser("Ada");
+	await signIn(context, ada);
+	const url = articleUrl().replace("https:", "http:");
+	await page.route(url, (route) =>
+		route.fulfill({
+			contentType: "text/html",
+			body: "<p>Some words to select on this page.</p>",
+		})
+	);
+	await openArticle(page, url);
+	// Browsers leave out some features here that https pages have.
+	expect(await page.evaluate(() => isSecureContext)).toBe(false);
+	await createHighlight(page, "words to select");
+	await expect.poll(() => highlightsOn(ada, url)).toHaveLength(1);
+	const panel = await openHighlight(page, "words to select");
+	await panel.getByRole("textbox").fill("Saved as well");
+	await page.keyboard.press("ControlOrMeta+Enter");
+	await expect(panel.getByRole("article")).toContainText("Saved as well");
+
+	await panel.getByRole("button", { name: "Delete highlight" }).click();
+	await panel.getByRole("button", { name: /^Confirm/ }).click();
+	await expectHighlights(page, []);
+	await expect.poll(() => highlightsOn(ada, url)).toEqual([]);
 });

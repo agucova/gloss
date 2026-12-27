@@ -23,7 +23,6 @@ const BODY = termsMarkdown.replace(/^#\s+.*\n+/, "");
 function TermsRoute() {
 	return (
 		<LegalPage
-			eyebrow="Terms"
 			title="Terms of Service"
 			lead="The terms that govern your use of the Gloss browser extension, website, and CLI."
 			content={BODY}

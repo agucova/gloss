@@ -1,84 +1,75 @@
 import { api } from "@convex/_generated/api";
-import { Link } from "@tanstack/react-router";
+import { SearchField } from "@gloss/dashboard";
+import { Link, useLocation } from "@tanstack/react-router";
 import { useQuery } from "convex/react";
-import { Clock, Library, type LucideIcon, Users } from "lucide-react";
+import { Search } from "lucide-react";
 
 import { Logo } from "./logo";
-import { ModeToggle } from "./mode-toggle";
 import UserMenu from "./user-menu";
 
-const FOCUS_RING =
-	"rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring";
-
 const NAV_ITEMS = [
-	{ to: "/read-later", label: "Read later", icon: Clock },
-	{ to: "/library", label: "Library", icon: Library },
-	{ to: "/friends", label: "Friends", icon: Users },
+	{ to: "/", label: "Home", within: ["/"] },
+	{
+		to: "/library",
+		label: "Library",
+		within: ["/library", "/read-later", "/tags"],
+	},
+	{ to: "/friends", label: "People", within: ["/friends"] },
 ] as const;
 
-interface NavLinkProps {
-	to: (typeof NAV_ITEMS)[number]["to"];
-	icon: LucideIcon;
-	label: string;
-	/** Muted figure after the label, e.g. the number of waiting requests. */
-	count?: number;
-	countLabel?: string;
-}
-
-function NavLink({
-	to,
-	icon: Icon,
-	label,
-	count = 0,
-	countLabel,
-}: NavLinkProps) {
-	return (
-		<Link
-			activeProps={{ className: "text-foreground" }}
-			className={`flex h-9 items-center gap-1.5 px-2 text-sm whitespace-nowrap transition-colors hover:text-foreground ${FOCUS_RING}`}
-			inactiveProps={{ className: "text-muted-foreground" }}
-			to={to}
-		>
-			<Icon aria-hidden="true" className="size-4" />
-			<span className="sr-only sm:not-sr-only">{label}</span>
-			{count > 0 && (
-				<span className="text-xs text-muted-foreground tabular-nums">
-					{count}
-					<span className="sr-only"> {countLabel}</span>
-				</span>
-			)}
-		</Link>
-	);
-}
+/** Where the search field is. Elsewhere there is a link to it. */
+const SEARCHABLE = ["/", "/library", "/read-later"];
 
 export default function Header() {
-	const pending = useQuery(api.friendships.listPending);
+	const path = useLocation({ select: ({ pathname }) => pathname });
+	const requests = useQuery(api.friendships.listPending)?.length ?? 0;
+	const canSearch = SEARCHABLE.includes(path);
 
 	return (
-		<header className="bg-background">
-			<div className="mx-auto flex h-14 w-full max-w-page items-center justify-between gap-2 px-4 sm:px-6">
-				<div className="flex min-w-0 items-center gap-1 sm:gap-4">
-					<Link className={`text-foreground ${FOCUS_RING}`} to="/">
-						<Logo className="h-6 w-auto" />
+		<header className="mx-auto flex w-full max-w-page flex-wrap items-center gap-x-3 gap-y-2 px-5 pt-3 md:gap-x-6 md:px-7 md:pt-5">
+			<Link className="-ml-1.5 shrink-0 rounded-md" to="/">
+				<Logo className="h-6 w-auto -translate-y-0.5 md:h-7" />
+			</Link>
+			<nav
+				aria-label="Main"
+				className="flex flex-1 gap-2.5 sm:gap-3.5 md:gap-5"
+			>
+				{NAV_ITEMS.map(({ to, label, within }) => (
+					<Link
+						aria-current={
+							within.some((route) => route === path) ? "page" : undefined
+						}
+						className="flex min-h-11 items-center gap-1.5 rounded-md text-body text-soft hover:text-ink aria-[current=page]:font-semibold aria-[current=page]:text-ink"
+						key={to}
+						to={to}
+					>
+						{label}
+						{to === "/friends" && requests > 0 && (
+							<span className="rounded-full bg-act px-1.5 text-xs font-semibold text-on-act tabular-nums">
+								{requests > 99 ? "99+" : requests}
+								<span className="sr-only"> waiting for a reply</span>
+							</span>
+						)}
 					</Link>
-					<nav aria-label="Main" className="flex items-center sm:gap-1">
-						{NAV_ITEMS.map((item) => (
-							<NavLink
-								key={item.to}
-								{...item}
-								{...(item.to === "/friends" && {
-									count: pending?.length,
-									countLabel: "waiting for a reply",
-								})}
-							/>
-						))}
-					</nav>
+				))}
+			</nav>
+			{canSearch ? (
+				<div className="order-last w-full md:order-none md:w-[290px]">
+					{/* A search belongs to the page it was typed on, and is cleared with
+ it. */}
+					<SearchField key={path} />
 				</div>
-				<div className="flex shrink-0 items-center gap-1 sm:gap-2">
-					<ModeToggle />
-					<UserMenu />
-				</div>
-			</div>
+			) : (
+				<Link
+					aria-label="Search"
+					className="g-icon-button max-md:hidden"
+					title="Search"
+					to="/"
+				>
+					<Search aria-hidden="true" className="size-[18px]" />
+				</Link>
+			)}
+			<UserMenu />
 		</header>
 	);
 }

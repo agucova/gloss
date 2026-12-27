@@ -4,11 +4,9 @@ import { chunkLinks } from "@gloss/curius/chunk-links";
 import { type CuriusApi } from "@gloss/curius/client";
 import { CuriusError, type CuriusFailure } from "@gloss/curius/errors";
 import { causeOf } from "@gloss/curius/health";
-import { type ImportLink, toImportLink } from "@gloss/curius/library";
-import { highlightSchema } from "@gloss/curius/schemas";
 import { type Infer, v } from "convex/values";
 
-import type { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import type { missingItemValidator } from "./lib/validators";
 
 import { internal } from "./_generated/api";
@@ -17,12 +15,14 @@ import {
 	internalAction,
 	internalMutation,
 } from "./_generated/server";
-import { maySend, NEVER } from "./curiusOutbox";
+import { NEVER, permissions } from "./curiusOutbox";
+import { type PreparedLink, prepareLink } from "./lib/curiusExtras";
 import {
 	findConnection,
 	getControl,
 	getTimings,
 	isBlocked,
+	isDeletion,
 	isHeld,
 } from "./lib/curiusSync";
 import { CuriusBusyError, withCurius } from "./lib/curiusTransport";
@@ -37,7 +37,8 @@ const HOUR = 60 * 60 * 1000;
 const PAGES_PER_STEP = 10;
 /** Stops a server that ignores `page` from being asked forever. */
 const MAX_PAGES = 1000;
-const FRIEND_HIGHLIGHTS = 100;
+// Curius refuses a higher limit.
+const FRIEND_HIGHLIGHTS = 50;
 
 type Failure = CuriusFailure | "busy";
 
@@ -84,7 +85,6 @@ export const recheck = internalAction({
 // ─── Import ─────────────────────────────────────────
 
 type Missing = Infer<typeof missingItemValidator>;
-type Link = ImportLink & { externalId: string };
 interface ImportJob {
 	runId: string;
 	phase: "saved" | "toRead" | "index";
@@ -159,18 +159,15 @@ async function importPage(
 
 	let { dropped } = result;
 	const missing: Missing[] = [];
-	const links = result.items.map((bookmark): Link => {
-		const shaped = toImportLink(bookmark, isToRead);
-		dropped += shaped.dropped;
+	const links = result.items.map((bookmark) => {
+		const prepared = prepareLink(bookmark, { ownerId: curiusUserId, isToRead });
+		dropped += prepared.dropped;
 		const { url } = bookmark.link;
-		for (const highlight of bookmark.highlights) {
-			const parsed = highlightSchema.safeParse(highlight);
-			if (!parsed.success) missing.push({ url, reason: "empty" });
-			else if (parsed.data.comments.length > 0) {
-				missing.push({ url, reason: "comment" });
-			}
+		// Each reason once per page is enough to go and look.
+		for (const reason of new Set(prepared.missing)) {
+			missing.push({ url, reason });
 		}
-		return { ...shaped.link, externalId: bookmark.link.id };
+		return prepared.link;
 	});
 	const stored = await storeLinks(context, runId, links);
 	return ctx.runMutation(internal.curiusImport.advance, {
@@ -202,6 +199,7 @@ async function importIndex(
 			url: entry.url,
 			title: entry.title || undefined,
 			description: entry.snippet || undefined,
+			tags: [],
 			favorite: false,
 			toRead: false,
 			highlights: [],
@@ -219,15 +217,16 @@ async function importIndex(
 async function storeLinks(
 	{ ctx, userId }: ImportContext,
 	runId: string,
-	links: Link[]
+	links: PreparedLink[]
 ) {
 	let highlights = 0;
 	const missing: Missing[] = [];
-	for (const chunk of chunkLinks(links)) {
+	for (const chunk of chunkLinks(links) as PreparedLink[][]) {
 		const stored: {
 			highlights: number;
 			badUrls: string[];
 			emptyOn: string[];
+			withheldOn: string[];
 		} = await ctx.runMutation(internal.curiusImport.storeChunk, {
 			userId,
 			runId,
@@ -236,6 +235,9 @@ async function storeLinks(
 		highlights += stored.highlights;
 		for (const url of stored.badUrls) missing.push({ url, reason: "address" });
 		for (const url of stored.emptyOn) missing.push({ url, reason: "empty" });
+		for (const url of new Set(stored.withheldOn)) {
+			missing.push({ url, reason: "audience" });
+		}
 	}
 	return { highlights, missing };
 }
@@ -286,20 +288,36 @@ async function perform(
 	client: CuriusApi,
 	ownerId: string,
 	{ operationId, payload }: Claimed
-): Promise<{ curiusId?: string; alreadyExisted?: boolean }> {
+): Promise<{
+	curiusId?: string;
+	alreadyExisted?: boolean;
+	createdPage?: string;
+	keptPage?: boolean;
+}> {
 	if (payload.kind === "deleteHighlight") {
-		await client.deleteHighlight(payload.curiusHighlightId);
+		await client.deleteHighlight(payload.curiusHighlightId, payload.url);
 		return {};
+	}
+	if (payload.kind === "deletePage") {
+		const { url, savedAt } = payload;
+		const outcome = await client.deletePage({ url, ownerId, savedAt });
+		return { keptPage: outcome === "kept" };
 	}
 	const operation = { ownerId, operationId };
 	if (payload.kind === "saveBookmark") {
 		const { url, title } = payload;
 		const saved = await client.saveBookmark({ ...operation, url, title });
-		return { curiusId: saved.linkId, alreadyExisted: saved.alreadyExisted };
+		const { linkId, alreadyExisted } = saved;
+		const createdPage = alreadyExisted ? undefined : url;
+		return { curiusId: linkId, alreadyExisted, createdPage };
 	}
 	const { kind: _, ...highlight } = payload;
 	const saved = await client.saveHighlight({ ...operation, ...highlight });
-	return { curiusId: saved.highlightId, alreadyExisted: saved.alreadyExisted };
+	return {
+		curiusId: saved.highlightId,
+		alreadyExisted: saved.alreadyExisted,
+		createdPage: saved.createdPage ? highlight.url : undefined,
+	};
 }
 
 /** Send a user's waiting jobs, as many as `claim` hands out. */
@@ -369,15 +387,19 @@ export const sweep = internalMutation({
 			.withIndex("by_nextAttemptAt", (q) => q.lte("nextAttemptAt", now))
 			.take(200);
 		for (const userId of new Set(due.map((job) => job.userId))) {
-			if (await maySend(ctx, await findConnection(ctx, userId))) {
+			const may = await permissions(ctx, await findConnection(ctx, userId));
+			const isAllowed = (job: Doc<"curiusOutbox">) =>
+				isDeletion(job) ? may.removals : may.saves;
+			const theirs = due.filter((job) => job.userId === userId);
+			if (theirs.some(isAllowed)) {
 				await ctx.scheduler.runAfter(0, internal.curiusWorker.drain, {
 					userId,
 				});
-				continue;
 			}
 			// Step aside, so jobs that can't go don't hide those that can.
 			const timings = await getTimings(ctx, userId);
-			for (const job of due.filter((j) => j.userId === userId)) {
+			for (const job of theirs) {
+				if (isAllowed(job)) continue;
 				await ctx.db.patch(job._id, {
 					nextAttemptAt: isHeld(job, now, timings) ? NEVER : now + HOUR,
 				});

@@ -37,6 +37,11 @@ const MAX_SETTLE_WAIT_MS = 5000;
 /** Approximate matching is expensive, so each highlight gets a few tries. */
 const MAX_APPROXIMATE_TRIES = 6;
 
+function emphasisStyle(emphasis: Emphasis, highlight: Highlight): string {
+	const { emphasisSuffix } = highlight;
+	return emphasisSuffix ? `${emphasis}-${emphasisSuffix}` : emphasis;
+}
+
 function isIgnored(node: Node): boolean {
 	return node instanceof Element && node.hasAttribute(IGNORE_ATTRIBUTE);
 }
@@ -101,13 +106,26 @@ export class HighlightManager {
 		if (current && text !== undefined) {
 			for (const [emphasis, emphasized] of this.emphasis) {
 				if (emphasized !== id) continue;
-				this.painter.clear(emphasis);
+				this.painter.clear(emphasisStyle(emphasis, current.highlight));
 				this.emphasis.set(emphasis, next.id);
 			}
 			this.unplace(id);
 			this.place({ ...current, highlight: next }, text);
 		}
 		this.onChange?.();
+	}
+
+	/** Paint a highlight differently. Does not count as a change to it. */
+	setStyle(id: string, style: string): void {
+		const highlight = this.highlights.get(id);
+		if (!highlight || highlight.style === style) return;
+		const next = { ...highlight, style };
+		this.highlights.set(id, next);
+		const placed = this.placed.get(id);
+		if (!placed) return;
+		this.painter.delete(highlight.style, placed.parts);
+		this.painter.add(style, placed.parts);
+		this.placed.set(id, { ...placed, highlight: next });
 	}
 
 	clear(): void {
@@ -200,15 +218,20 @@ export class HighlightManager {
 
 	/** Emphasize one highlight, replacing whichever had that emphasis before. */
 	setEmphasis(emphasis: Emphasis, id: string | null): void {
-		if ((this.emphasis.get(emphasis) ?? null) === id) return;
-		this.painter.clear(emphasis);
+		const previous = this.emphasis.get(emphasis) ?? null;
+		if (previous === id) return;
+		const from = previous && this.highlights.get(previous);
+		if (from) this.painter.clear(emphasisStyle(emphasis, from));
 		if (id === null) {
 			this.emphasis.delete(emphasis);
 			return;
 		}
 		this.emphasis.set(emphasis, id);
 		const placed = this.placed.get(id);
-		if (placed) this.painter.add(emphasis, placed.parts);
+		if (placed) {
+			const style = emphasisStyle(emphasis, placed.highlight);
+			this.painter.add(style, placed.parts);
+		}
 	}
 
 	// ─── Following the page ──────────────────────────────
@@ -396,7 +419,8 @@ export class HighlightManager {
 		this.placedText.set(id, text);
 		this.painter.add(style, placed.parts);
 		for (const [emphasis, emphasized] of this.emphasis) {
-			if (emphasized === id) this.painter.add(emphasis, placed.parts);
+			if (emphasized !== id) continue;
+			this.painter.add(emphasisStyle(emphasis, placed.highlight), placed.parts);
 		}
 		const root = placed.range.startContainer.getRootNode();
 		if (root instanceof ShadowRoot) this.onShadowRoot?.(root);
@@ -407,7 +431,9 @@ export class HighlightManager {
 		if (!placed) return;
 		this.painter.delete(placed.highlight.style, placed.parts);
 		for (const [emphasis, emphasized] of this.emphasis) {
-			if (emphasized === id) this.painter.delete(emphasis, placed.parts);
+			if (emphasized !== id) continue;
+			const style = emphasisStyle(emphasis, placed.highlight);
+			this.painter.delete(style, placed.parts);
 		}
 		this.placed.delete(id);
 		this.placedText.delete(id);

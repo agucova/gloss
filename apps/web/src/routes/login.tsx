@@ -4,13 +4,14 @@ import { api } from "@convex/_generated/api";
 import { useForm } from "@tanstack/react-form";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useConvexAuth, useQuery } from "convex/react";
-import { KeyRound, Mail } from "lucide-react";
+import { KeyRound } from "lucide-react";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { toast } from "sonner";
 import z from "zod";
 
 import Loader from "@/components/loader";
 import { Logo } from "@/components/logo";
+import { LEAD, TEXT_LINK, TITLE } from "@/components/page";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -87,7 +88,7 @@ function LoginPage() {
 	if (isLoading || isAuthenticated || isFinishing) {
 		return (
 			<main className="flex min-h-svh flex-col items-center justify-center">
-				<Loader className="size-5 text-muted-foreground" inline />
+				<Loader className="size-5 text-soft" inline />
 				<output className="sr-only">Signing you in</output>
 			</main>
 		);
@@ -162,53 +163,39 @@ function SignIn({
 	if (sentTo) {
 		return (
 			<Frame>
-				<div className="text-center">
-					<div className="mx-auto mb-6 flex size-14 items-center justify-center rounded-full bg-muted">
-						<Mail aria-hidden="true" className="size-6 text-muted-foreground" />
-					</div>
-					<h1 className="text-lg font-medium tracking-tight text-foreground">
-						Check your email
-					</h1>
-					<p className="mt-2 text-sm leading-relaxed text-muted-foreground">
-						We sent a sign-in link to{" "}
-						<span className="break-all text-foreground">{sentTo}</span>. Open it
-						in this browser within 10 minutes.
-					</p>
-					<button
-						className="mt-6 text-sm text-muted-foreground underline underline-offset-4 transition-colors hover:text-foreground"
-						onClick={() => setSentTo(null)}
-						type="button"
-					>
-						Use another address or method
-					</button>
-				</div>
+				<h1 className={TITLE}>Check your email</h1>
+				<p className={`mt-3 ${LEAD}`}>
+					We sent a sign-in link to{" "}
+					<span className="break-all text-ink">{sentTo}</span>. Open it in this
+					browser within 10 minutes.
+				</p>
+				<button
+					className="g-text-button mt-6"
+					onClick={() => setSentTo(null)}
+					type="button"
+				>
+					Use another address or method
+				</button>
 			</Frame>
 		);
 	}
 
 	return (
 		<Frame>
-			<div className="mb-8 flex flex-col items-center text-center">
-				<Link aria-label="Gloss home" to="/">
-					<Logo className="mb-4 h-10 w-auto text-foreground" />
-				</Link>
-				<h1 className="text-sm leading-relaxed text-muted-foreground">
-					Sign in, or create an account
-				</h1>
-			</div>
+			<h1 className={TITLE}>Sign in to Gloss</h1>
+			<p className="mt-2 mb-7 text-body text-soft">
+				New here? This creates your account too.
+			</p>
 
 			{error && (
-				<p
-					className="mb-6 rounded-lg border border-border bg-muted/40 px-4 py-3 text-sm text-foreground"
-					role="alert"
-				>
+				<p className="g-notice mb-6 text-body" role="alert">
 					{signInErrorMessage(error)}
 				</p>
 			)}
 
 			{(capabilities?.google || capabilities?.apple) && (
 				<>
-					<div className="space-y-3">
+					<div className="space-y-2.5">
 						{capabilities.google && (
 							<ProviderButton
 								icon={<GoogleIcon className="size-4" />}
@@ -228,10 +215,10 @@ function SignIn({
 							/>
 						)}
 					</div>
-					<div className="my-6 flex items-center gap-3 text-xs text-muted-foreground">
-						<span className="h-px flex-1 bg-border" />
+					<div className="my-5 flex items-center gap-3 text-meta text-soft">
+						<span className="h-px flex-1 bg-rule" />
 						or
-						<span className="h-px flex-1 bg-border" />
+						<span className="h-px flex-1 bg-rule" />
 					</div>
 				</>
 			)}
@@ -241,7 +228,8 @@ function SignIn({
 			)}
 
 			<Button
-				className="mt-3 h-10 w-full gap-2 rounded-lg text-sm font-normal"
+				className="mt-2.5 w-full"
+				size="lg"
 				disabled={busy !== null}
 				onClick={() => void signInWithPasskey()}
 				variant="ghost"
@@ -254,13 +242,13 @@ function SignIn({
 				Use a passkey
 			</Button>
 
-			<p className="mt-8 text-center text-xs leading-relaxed text-muted-foreground">
+			<p className="mt-7 text-meta text-soft">
 				By continuing you agree to the{" "}
-				<Link className="underline underline-offset-2" to="/terms">
+				<Link className={TEXT_LINK} to="/terms">
 					Terms
 				</Link>{" "}
 				and{" "}
-				<Link className="underline underline-offset-2" to="/privacy">
+				<Link className={TEXT_LINK} to="/privacy">
 					Privacy Policy
 				</Link>
 				.
@@ -277,8 +265,17 @@ function SignIn({
 
 function Frame({ children }: { children: ReactNode }) {
 	return (
-		<main className="flex min-h-svh flex-col items-center justify-center px-6 py-16">
-			<div className="w-full max-w-sm">{children}</div>
+		<main className="px-5 pt-[clamp(2rem,12svh,7.5rem)] pb-16">
+			<div className="mx-auto w-full max-w-[380px]">
+				<Link
+					aria-label="Gloss home"
+					className="mb-9 inline-block rounded-sm text-ink"
+					to="/"
+				>
+					<Logo className="h-7 w-auto" />
+				</Link>
+				{children}
+			</div>
 		</main>
 	);
 }
@@ -298,9 +295,10 @@ function ProviderButton({
 }) {
 	return (
 		<Button
-			className="h-10 w-full gap-3 rounded-lg text-sm font-medium"
+			className="w-full gap-2.5"
 			disabled={isDisabled}
 			onClick={onClick}
+			size="lg"
 			variant="outline"
 		>
 			{isBusy ? <Loader className="size-4" inline /> : icon}
@@ -353,10 +351,7 @@ function MagicLinkForm({
 			}}
 		>
 			<div className="space-y-2">
-				<Label
-					className="text-xs font-normal text-muted-foreground"
-					htmlFor="email"
-				>
+				<Label className="g-label" htmlFor="email">
 					Email
 				</Label>
 				<form.Field name="email">
@@ -364,7 +359,6 @@ function MagicLinkForm({
 						<>
 							<Input
 								autoComplete="email"
-								className="h-10 rounded-lg text-sm"
 								id="email"
 								name={field.name}
 								onBlur={field.handleBlur}
@@ -374,7 +368,7 @@ function MagicLinkForm({
 								value={field.state.value}
 							/>
 							{field.state.meta.errors[0]?.message && (
-								<p className="mt-1 text-xs text-destructive" role="alert">
+								<p className="mt-1 text-meta text-bad" role="alert">
 									{field.state.meta.errors[0].message}
 								</p>
 							)}
@@ -386,7 +380,8 @@ function MagicLinkForm({
 			<form.Subscribe>
 				{(state) => (
 					<Button
-						className="h-10 w-full rounded-lg text-sm"
+						className="w-full"
+						size="lg"
 						disabled={!state.canSubmit || state.isSubmitting}
 						type="submit"
 					>

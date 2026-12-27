@@ -1,0 +1,7 @@
+/*
+ * For the extension's own pages. Chrome adds `body { font-family: system-ui;
+ * font-size: 75% }` to them, which beats anything in a layer.
+ */
+:root body {
+	font: 400 15px/1.5 var(--ui);
+}

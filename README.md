@@ -143,5 +143,6 @@ formats and lints staged files.
 Gloss is licensed under the [GNU Affero General Public License v3.0](LICENSE)
 only.
 
-The Satoshi and Gambarino typefaces in `packages/fonts` are not covered by that
-license. They belong to their authors and keep their own terms.
+The Literata and Instrument Sans typefaces in `packages/fonts` are not covered by
+that license. They are under the SIL Open Font License 1.1, in the `LICENSE` beside
+each.

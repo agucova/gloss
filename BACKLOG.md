@@ -79,6 +79,13 @@ See "Contract" in [docs/curius-experience.md](docs/curius-experience.md).
 - Change who can see several selected pages at once in the library. Use the
   Settings confirmation when more people would see them, and when narrowing, say
   that copies already on Curius stay there.
-- Remove saved pages from Curius, once we know that saving returns the id its
-  delete call needs.
+- Edit a page's note in Gloss. Notes imported from Curius are only shown.
+- Bring over pages saved directly on Curius automatically, without "Import again".
+- Reply to Curius comments from Gloss, and bring the conversation back.
+- On the homepage, save a friend's page to read later with `r`. `bookmarks.create`
+  refuses pages already saved, so it needs a call that adds the tag instead.
+- On the homepage, fill a friend's passage in yellow when the reader marked it too.
+  `feed.home` has to say so first.
+- On the homepage, say how many of a passage's comments are new.
 - Drop the old extension ID from `EXTENSION_ORIGINS` in production.
+- Safari: closing a dialog that was opened with the mouse moves keyboard focus to the first link of the page, because Safari doesn't focus a clicked button. The page doesn't scroll. Give `Dialog` and `ConfirmDialog` a `finalFocus`, as `TagPopover` has.

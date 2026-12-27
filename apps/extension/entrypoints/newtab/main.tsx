@@ -7,6 +7,8 @@ import { CONVEX_URL } from "../../utils/env";
 import App from "./app";
 import { SessionProvider, useExtensionAuth } from "./session";
 import { applyCachedTheme } from "./theme";
+import "@gloss/fonts/fonts.css";
+
 import "./style.css";
 
 // Before the first render, so a dark new tab never flashes white.

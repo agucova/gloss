@@ -100,11 +100,15 @@ test("making bookmarks private removes them from the profile", async ({
 		newUser("Owner"),
 		newUser("Stranger"),
 	]);
-	await addBookmark(owner, { url: ESSAY, title: "A saved essay" });
+	await addBookmark(owner, {
+		url: ESSAY,
+		title: "A saved essay",
+		visibility: "public",
+	});
 	const page = await signIn(stranger);
 
 	await page.goto(`/u/${owner.username}`);
-	await page.getByRole("tab", { name: /bookmarks/i }).click();
+	await page.getByRole("tab", { name: "Saved pages" }).click();
 	await expect(page.getByText("A saved essay")).toBeVisible();
 
 	await owner.client.mutation(api.bookmarks.changeAudience, {

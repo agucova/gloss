@@ -12,7 +12,14 @@ import { useConvexAuth, useQuery } from "convex/react";
 import { Check } from "lucide-react";
 import { useEffect, useState } from "react";
 
-import Loader from "@/components/loader";
+import {
+	LEAD,
+	LoadingRows,
+	OfflineNotice,
+	Page,
+	TEXT_LINK,
+	TITLE,
+} from "@/components/page";
 import { PersonRow } from "@/components/profile/person-row";
 import { RelationshipActions } from "@/components/profile/relationship-actions";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -52,7 +59,14 @@ function WelcomePage() {
 		};
 	}, [hasExtension]);
 
-	if (!profile) return <Loader />;
+	if (!profile) {
+		return (
+			<Page>
+				<OfflineNotice />
+				<LoadingRows rows={3} />
+			</Page>
+		);
+	}
 	if (!profile.username) return <Navigate replace to="/u/setup" />;
 
 	function finish() {
@@ -61,15 +75,14 @@ function WelcomePage() {
 	}
 
 	return (
-		<main className="mx-auto w-full max-w-xl px-6 py-14 sm:py-20">
-			<h1 className="text-2xl font-medium tracking-tight text-foreground">
-				Welcome, {profile.name || profile.username}
-			</h1>
-			<p className="mt-2 text-sm leading-relaxed text-muted-foreground">
-				Set these up in any order, or come back to them later.
+		<Page className="max-w-[640px]">
+			<h1 className={TITLE}>Read something, and write in the margin</h1>
+			<p className={`mt-3 ${LEAD}`}>
+				Welcome, {profile.name || profile.username}. Set these up in any order,
+				or come back to them later.
 			</p>
 
-			<ol className="mt-10 divide-y divide-border border-y border-border">
+			<ol className="mt-8 border-t border-rule">
 				<Step
 					isDone={hasExtension === true}
 					title={hasExtension ? "Extension installed" : "Install the extension"}
@@ -80,7 +93,7 @@ function WelcomePage() {
 					{hasExtension === false && (
 						<div className="mt-3">
 							<Link
-								className={buttonVariants({ size: "sm", variant: "outline" })}
+								className={buttonVariants({ variant: "outline" })}
 								to="/install"
 							>
 								Get the extension
@@ -116,10 +129,7 @@ function WelcomePage() {
 								highlights show up as you read.
 								<div className="mt-3">
 									<Link
-										className={buttonVariants({
-											size: "sm",
-											variant: "outline",
-										})}
+										className={buttonVariants({ variant: "outline" })}
 										to="/connect/curius"
 									>
 										Connect Curius
@@ -131,23 +141,20 @@ function WelcomePage() {
 				)}
 			</ol>
 
-			<Button className="mt-8 h-10 px-5" onClick={finish}>
+			<Button className="mt-8" onClick={finish} size="lg">
 				Go to your homepage
 			</Button>
 
 			{curius && !curius.connected && !hasCurius && (
-				<p className="mt-8 text-sm text-muted-foreground">
+				<p className="mt-7 text-body text-soft">
 					Have a Curius library?{" "}
-					<Link
-						className="text-foreground underline underline-offset-4"
-						to="/connect/curius"
-					>
+					<Link className={TEXT_LINK} to="/connect/curius">
 						Connect it any time
 					</Link>
 					.
 				</p>
 			)}
-		</main>
+		</Page>
 	);
 }
 
@@ -183,26 +190,22 @@ function Step({
 	children: ReactNode;
 }) {
 	return (
-		<li className="flex gap-4 py-6">
+		<li className="flex gap-4 border-b border-rule py-5">
 			<span
 				aria-hidden="true"
 				className={cn(
 					"mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full border",
-					isDone
-						? "border-foreground bg-foreground text-background"
-						: "border-muted-foreground/40"
+					isDone ? "border-press bg-press text-on-press" : "border-field"
 				)}
 			>
 				{isDone && <Check className="size-3" />}
 			</span>
 			<div className="min-w-0 flex-1">
-				<h2 className="text-sm font-medium text-foreground">
+				<h2 className="font-display text-[1.125rem] leading-[1.3] font-medium">
 					{title}
 					{isDone && <span className="sr-only"> (done)</span>}
 				</h2>
-				<div className="mt-1 text-sm leading-relaxed text-muted-foreground">
-					{children}
-				</div>
+				<div className="mt-1 text-body text-soft">{children}</div>
 			</div>
 		</li>
 	);
@@ -235,7 +238,7 @@ function FriendSearch() {
 			/>
 			<div aria-live="polite">
 				{others && others.length > 0 && (
-					<ul className="mt-1">
+					<ul className="mt-1 text-ink">
 						{others.slice(0, 5).map((person) => (
 							<PersonRow key={person._id} person={person}>
 								<RelationshipActions
@@ -250,12 +253,9 @@ function FriendSearch() {
 				)}
 				{others?.length === 0 && (
 					<p className="mt-2">
-						Nobody by that name yet. You can invite them from the{" "}
-						<Link
-							className="text-foreground underline underline-offset-4"
-							to="/friends"
-						>
-							friends page
+						We couldn't find anyone by that name. You can invite them from the{" "}
+						<Link className={TEXT_LINK} to="/friends">
+							People page
 						</Link>
 						.
 					</p>

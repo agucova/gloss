@@ -9,6 +9,9 @@
 			"default": "./src/index.ts"
 		},
 		"./tokens.css": "./src/tokens.css",
+		"./extension-page.css": "./src/extension-page.css",
+		"./palette.css": "./src/palette.css",
+		"./components.css": "./src/components.css",
 		"./*": {
 			"default": "./src/*.ts"
 		}

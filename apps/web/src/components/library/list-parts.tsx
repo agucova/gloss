@@ -1,30 +1,37 @@
-import type { LucideIcon } from "lucide-react";
+import type { HomeHost } from "@gloss/dashboard";
+import type { ErrorComponentProps } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 
-import { Search, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { cn } from "@gloss/dashboard";
+import { useEffect, useRef } from "react";
 
-import Loader from "@/components/loader";
-import { Input } from "@/components/ui/input";
+export const SEARCH_HOST: HomeHost = { webUrl: "", pageTarget: "_blank" };
 
+/** One sentence and one way on. */
 export function EmptyState({
-	icon: Icon,
-	title,
 	children,
+	action,
 }: {
-	icon: LucideIcon;
-	title: string;
-	children?: ReactNode;
+	children: ReactNode;
+	action?: ReactNode;
 }) {
 	return (
-		<div className="py-16 text-center">
-			<Icon className="mx-auto mb-3 h-8 w-8 text-muted-foreground/50" />
-			<p className="text-sm text-foreground">{title}</p>
-			{children && (
-				<div className="mx-auto mt-1 max-w-[42ch] text-sm text-muted-foreground">
-					{children}
-				</div>
-			)}
+		<div className="py-13">
+			<p className="mb-4 max-w-[44ch] text-body text-pretty">{children}</p>
+			{action}
+		</div>
+	);
+}
+
+export function ListFailed({ reset }: Pick<ErrorComponentProps, "reset">) {
+	return (
+		<div className="py-13" role="alert">
+			<p className="mb-4 max-w-[44ch] text-body text-pretty">
+				This list didn't load. Everything in it is safe.
+			</p>
+			<button className="g-button" onClick={reset} type="button">
+				Try again
+			</button>
 		</div>
 	);
 }
@@ -53,51 +60,50 @@ export function LoadMore({
 	}, [isLoading, onLoad]);
 
 	return (
-		<div aria-live="polite" className="flex justify-center py-6" ref={ref}>
-			<Loader className="size-5 text-muted-foreground" inline />
-			<span className="sr-only">Loading more</span>
+		<div className="py-6" ref={ref}>
+			<LoadingLines label="Loading more">
+				<GreyLine className="w-2/5" />
+			</LoadingLines>
 		</div>
 	);
 }
 
-/** Reports the query once typing pauses. Escape clears it. */
-export function SearchField({
+/**
+ * Grey lines in the shape of what is loading. They wait 200ms, so that a fast
+ * answer doesn't flash.
+ */
+export function LoadingLines({
 	label,
-	onSearch,
+	children,
 }: {
 	label: string;
-	onSearch: (query: string) => void;
+	children: ReactNode;
 }) {
-	const [value, setValue] = useState("");
-
-	useEffect(() => {
-		const timer = setTimeout(() => onSearch(value.trim()), value ? 250 : 0);
-		return () => clearTimeout(timer);
-	}, [value, onSearch]);
-
 	return (
-		<div className="relative">
-			<Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-			<Input
-				aria-label={label}
-				className="h-10 rounded-md border-border/60 bg-muted/30 pr-10 pl-9 focus-visible:bg-background"
-				onChange={(event) => setValue(event.target.value)}
-				onKeyDown={(event) => {
-					if (event.key === "Escape") setValue("");
-				}}
-				placeholder={label}
-				value={value}
-			/>
-			{value && (
-				<button
-					aria-label="Clear search"
-					className="absolute top-1/2 right-1 -translate-y-1/2 rounded p-2 text-muted-foreground transition-colors hover:text-foreground"
-					onClick={() => setValue("")}
-					type="button"
-				>
-					<X className="h-4 w-4" />
-				</button>
-			)}
+		<div className="animate-in delay-200 duration-150 fade-in-0 fill-mode-backwards motion-reduce:duration-0">
+			<output className="sr-only">{label}</output>
+			<div aria-hidden="true">{children}</div>
 		</div>
+	);
+}
+
+export function GreyLine({ className }: { className?: string }) {
+	return <div className={cn("h-4 rounded-sm bg-wash", className)} />;
+}
+
+export function LoadingRows() {
+	return (
+		<LoadingLines label="Loading">
+			{["w-3/5", "w-2/5", "w-1/2", "w-2/3", "w-2/5", "w-1/2"].map(
+				(width, index) => (
+					// oxlint-disable-next-line react/no-array-index-key -- never reordered
+					<div className="border-b border-rule py-4 pl-9" key={index}>
+						<GreyLine className={width} />
+						<GreyLine className="mt-2 h-3 w-32" />
+						<GreyLine className="mt-3 w-4/5" />
+					</div>
+				)
+			)}
+		</LoadingLines>
 	);
 }

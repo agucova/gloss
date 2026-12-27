@@ -51,6 +51,8 @@ export async function addBookmark(
 		url: string;
 		title: string;
 		tags?: string[];
+		/** For friends when absent, as for any new account. */
+		visibility?: "private" | "friends" | "public";
 		toCurius?: boolean;
 	}
 ) {

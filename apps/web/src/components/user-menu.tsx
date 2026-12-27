@@ -8,20 +8,20 @@ import {
 	DropdownMenuContent,
 	DropdownMenuGroup,
 	DropdownMenuItem,
+	DropdownMenuLabel,
 	DropdownMenuSeparator,
 	DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { authClient } from "@/lib/auth-client";
 
 import { Avatar } from "./ui/avatar";
-import { Button } from "./ui/button";
 import { Skeleton } from "./ui/skeleton";
 
 export default function UserMenu() {
 	const navigate = useNavigate();
 	const me = useQuery(api.users.getMe);
 
-	if (!me) return <Skeleton className="h-9 w-9 rounded-md sm:w-24" />;
+	if (!me) return <Skeleton className="size-11 rounded-full" />;
 
 	async function signOut() {
 		const { error } = await authClient.signOut();
@@ -36,13 +36,18 @@ export default function UserMenu() {
 		<DropdownMenu>
 			<DropdownMenuTrigger
 				aria-label={`Account menu for ${me.name}`}
-				render={<Button className="px-1.5 sm:px-2" variant="ghost" />}
+				className="-mr-1 grid size-11 shrink-0 cursor-pointer place-items-center rounded-full"
 			>
-				<Avatar image={me.image} name={me.name} size="xs" />
-				<span className="hidden max-w-40 truncate sm:block">{me.name}</span>
+				<Avatar image={me.image} name={me.name} personId="you" />
 			</DropdownMenuTrigger>
 			<DropdownMenuContent align="end">
 				<DropdownMenuGroup>
+					<DropdownMenuLabel>
+						{me.name}
+						{me.username && (
+							<span className="g-details block">@{me.username}</span>
+						)}
+					</DropdownMenuLabel>
 					<DropdownMenuItem onClick={() => navigate({ to: "/profile" })}>
 						Profile
 					</DropdownMenuItem>

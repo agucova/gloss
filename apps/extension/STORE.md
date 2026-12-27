@@ -27,8 +27,8 @@ check before an upload. Keep it in step with `docs/legal/privacy-policy.md` and
 > Gloss homepage.
 >
 > Add friends, and you'll see what they highlighted on the pages you both read,
-> with room for a comment in the margin. You choose who sees each highlight:
-> only you, your friends, or anyone.
+> with room for a comment in the margin. What you save is for your friends unless
+> you choose otherwise: only you, your friends, or anyone.
 >
 > Coming from Curius? Connect your account to bring your library over and keep
 > seeing highlights by the people you follow there.
@@ -53,7 +53,7 @@ so the version submitted has to be higher. It is set in `package.json`.
 
 | Permission                      | Text                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Host permission (all sites)     | People can highlight text on any website, so the content script that draws highlights has to run on the page they are reading, whichever it is. To find that page's highlights it sends the server a short code made from the address, not the address itself. The address is sent when the user saves or highlights the page. Gloss can be turned off for any site from the toolbar popup.                                                                                                                                                                                                                  |
+| Host permission (all sites)     | People can highlight text on any website, so the content script that draws highlights has to run on the page they are reading, whichever it is. To find that page's highlights it sends the server a short code made from the address, not the address itself. The address is sent when the user highlights the page or saves it, which pressing the Gloss button does. In private windows, if the user allows the extension there, nothing is looked up or saved unless they highlight or save the page themselves. Gloss can be turned off for any site from the toolbar popup.                            |
 | `storage`                       | Keeps the user signed in, and remembers their theme and the sites where they turned Gloss off.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `offscreen`                     | A service worker cannot ask whether the browser uses a dark theme. A small offscreen page reads that one setting, so that the toolbar icon stays visible on dark toolbars.                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `cookies` (optional permission) | Used only when someone presses "Connect Curius". Curius is another highlighting service, and Gloss can bring over a person's library from it. At that press Gloss reads one cookie, their Curius login on curius.app, and passes it to the Gloss server. Once they confirm the account, the server keeps the login, encrypted, until they disconnect Curius. It uses it to import their library, to show recent activity from the people they follow there, and, while "New saves also go to your Curius" is on, to save new non-private items there. No other cookies are read, and none before that press. |
@@ -61,12 +61,12 @@ so the version submitted has to be higher. It is set in `package.json`.
 
 **Data use.** Select these, and nothing else:
 
-| Category                            | Why                                                                                                                                                                                                                                                                                                                                                    |
-| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Personally identifiable information | Name, email address and username of the Gloss account                                                                                                                                                                                                                                                                                                  |
-| Authentication information          | The Gloss session. For people who connect Curius, also their Curius login, kept encrypted on our server until they disconnect, to import their library, show activity from people they follow, and save new non-private items there when that is on                                                                                                    |
-| Web history                         | While signed in, a short code calculated from the address of each page opened is sent to look up highlights. Many addresses share each code, and our code doesn't store or log it. Addresses of pages the user saves, highlights or comments on are stored. Opening the notes on a highlight tells the server which highlight it is, and so which page |
-| Website content                     | Text the user highlights, and the title and description of pages they save                                                                                                                                                                                                                                                                             |
+| Category                            | Why                                                                                                                                                                                                                                                                                                                                                                                            |
+| ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Personally identifiable information | Name, email address and username of the Gloss account                                                                                                                                                                                                                                                                                                                                          |
+| Authentication information          | The Gloss session. For people who connect Curius, also their Curius login, kept encrypted on our server until they disconnect, to import their library, show activity from people they follow, and save new non-private items there when that is on                                                                                                                                            |
+| Web history                         | While signed in, a short code calculated from the address of each page opened is sent to look up highlights. This doesn't happen in private windows. Many addresses share each code, and our code doesn't store or log it. Addresses of pages the user saves, highlights or comments on are stored. Opening the notes on a highlight tells the server which highlight it is, and so which page |
+| Website content                     | Text the user highlights, and the title and description of pages they save                                                                                                                                                                                                                                                                                                                     |
 
 Tick all three certifications: data is not sold to third parties, not used for
 unrelated purposes, and not used for creditworthiness or lending.
@@ -78,12 +78,14 @@ unrelated purposes, and not used for creditworthiness or lending.
 > 2. Open any article, for example a Wikipedia page, and select a sentence.
 >    Choose Highlight in the small toolbar that appears.
 > 3. Reload the page. The highlight is still there.
-> 4. Click the Gloss icon to save the page, tag it, or turn Gloss off for the
->    site.
+> 4. Click the Gloss icon. That saves the page, and Undo is beside "Saved." For
+>    the first 30 seconds only you can see it. There you can also change who sees
+>    it, tag it, or turn Gloss off for the site.
 >
-> The optional `cookies` permission is only requested under Settings, "Connect
-> Curius", which needs an account at curius.app. Everything else works without
-> one.
+> The optional `cookies` permission is only requested when someone presses
+> "Connect Curius" on https://gloss.space/connect/curius, which the popup's
+> settings link to. That needs an account at curius.app. Everything else works
+> without one.
 
 **Images**
 
@@ -107,15 +109,28 @@ version 0.1.0 since 2026-08-26, so this is an update. Change on the listing:
 
 - [ ] Support email to hello@gloss.space
 - [ ] License from "All Rights Reserved" to AGPL-3.0
-- [ ] Description, homepage and privacy policy, as above
+- [ ] Homepage, privacy policy and description, as above. Add to the description:
+      "In Firefox, new tabs open your Gloss homepage." The Chrome package leaves
+      that out.
 - [ ] Icon, which is still a placeholder: 128 × 128 PNG
 - [ ] Screenshots, of which there are none: 1280 × 800
 
 **Release notes for 0.2.1**
 
-> Gloss has been rebuilt. Signing in on gloss.space now signs in the extension
-> reliably, the popup is about the page you're on, and you can bring your
-> library over from Curius.
+> Gloss has been rebuilt, with a new design throughout.
+>
+> - More private: opening a page no longer sends its address to our server. The
+>   extension sends a short code that many addresses share. In private windows it
+>   looks nothing up.
+> - Pages you save are now for your friends only, unless you choose another
+>   audience in settings. If you want anyone to see them, please choose that
+>   again. Pages you saved before keep their audience.
+> - Pressing the Gloss button saves the page at once, with Undo. For the first 30
+>   seconds only you can see it.
+> - Comments open beside the text, or below it where there is no room.
+> - Signing in on gloss.space now signs in the extension reliably.
+> - You can bring your library over from Curius, and Gloss asks for access to
+>   cookies for that alone.
 
 **Notes to reviewer**
 
@@ -142,12 +157,14 @@ version 0.1.0 since 2026-08-26, so this is an update. Change on the listing:
 >
 > Contact: hello@gloss.space
 
-## Screenshots to take
+## Screenshots
 
-Use an invented account and invented friends.
+1280 × 800 PNG without transparency, for both stores, plus the 440 × 280 tile for
+Chrome. Use an invented account, invented friends, an article of our own on an
+`example.com` address, and initials instead of photos.
 
-1. An article with your own highlights and a friend's
-2. A comment thread in the margin
+1. An article with your own highlight, friends' highlights and their comments
+2. A comment thread beside the text
 3. The popup on a saved page, with tags
 4. The Gloss homepage
 5. The same article in dark mode
