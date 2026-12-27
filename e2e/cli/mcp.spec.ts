@@ -1,7 +1,12 @@
-import { expect, test } from "@playwright/test";
-
-import { mintTestApiKey, spawnMcp } from "../fixtures/cli";
-import { SEED_USERS } from "../fixtures/seed-ids";
+import {
+	createTmpConfigDir,
+	mintTestApiKey,
+	spawnCli,
+	spawnMcp,
+	type SpawnOpts,
+} from "../fixtures/cli";
+import { addBookmark, addHighlight } from "../fixtures/data";
+import { expect, test } from "../fixtures/web";
 
 // Minimal JSON-RPC 2.0 client speaking over the MCP server's stdio transport.
 // Keeps this spec free of an extra @modelcontextprotocol/sdk root dependency.
@@ -73,63 +78,87 @@ class StdioRpcClient {
 	}
 }
 
-test.describe("gloss-mcp stdio server", () => {
-	test("initialize + tools/list + tools/call flow", async () => {
-		const apiKey = mintTestApiKey(SEED_USERS.agucova.email);
-		const mcp = spawnMcp({ apiKey });
+for (const [name, spawn] of [
+	["gloss-mcp", spawnMcp],
+	["gloss mcp", (opts: SpawnOpts) => spawnCli(["mcp"], opts)],
+] as const) {
+	test(`${name} lists tools and serves the user's library`, async ({
+		newUser,
+	}) => {
+		const ada = await newUser("Ada");
+		await addHighlight(
+			ada,
+			"https://example.com/a",
+			"Quokkas are cheerful",
+			"private"
+		);
+		await addBookmark(ada, {
+			url: "https://example.com/b",
+			title: "A guide to quokkas",
+			tags: ["animals"],
+		});
+		const mcp = spawn({
+			apiKey: mintTestApiKey(ada.email),
+			configDir: createTmpConfigDir(),
+		});
 		const rpc = new StdioRpcClient(mcp.proc);
+		const callTool = async (tool: string, args: Record<string, unknown>) => {
+			const result = await rpc.call<{
+				content: Array<{ text: string }>;
+				isError?: boolean;
+			}>("tools/call", { name: tool, arguments: args });
+			return { isError: result.isError, text: result.content[0]?.text ?? "" };
+		};
 
-		const initResult = (await rpc.call("initialize", {
-			protocolVersion: "2024-11-05",
+		const { capabilities } = await rpc.call<{
+			capabilities?: { tools?: object };
+		}>("initialize", {
+			protocolVersion: "2025-06-18",
 			capabilities: {},
 			clientInfo: { name: "gloss-e2e", version: "0.0.0" },
-		})) as { capabilities?: { tools?: object } };
-		expect(initResult.capabilities?.tools).toBeDefined();
+		});
+		expect(capabilities?.tools).toBeDefined();
 		rpc.notify("notifications/initialized");
 
-		const tools = (await rpc.call("tools/list")) as {
-			tools: Array<{ name: string }>;
-		};
-		const names = tools.tools.map((t) => t.name).sort();
-		expect(names).toEqual(
-			["list_bookmarks", "list_highlights", "list_tags", "search"].sort()
+		const { tools } = await rpc.call<{ tools: Array<{ name: string }> }>(
+			"tools/list"
 		);
+		expect(tools.map((tool) => tool.name).toSorted()).toEqual([
+			"list_bookmarks",
+			"list_highlights",
+			"list_tags",
+			"search",
+		]);
 
-		const searchResp = (await rpc.call("tools/call", {
-			name: "search",
-			arguments: { query: "the", limit: 3 },
-		})) as {
-			content: Array<{ type: string; text: string }>;
-			isError?: boolean;
-		};
-		expect(searchResp.isError).not.toBe(true);
-		expect(searchResp.content[0]?.type).toBe("text");
-		const parsed = JSON.parse(searchResp.content[0]!.text) as {
-			results: Array<unknown>;
-			meta: { query: string };
-		};
-		expect(parsed.meta.query).toBe("the");
-		expect(parsed.results).toBeInstanceOf(Array);
+		const search = await callTool("search", { query: "quokkas" });
+		expect(search.isError).toBeFalsy();
+		expect(JSON.parse(search.text).results).toHaveLength(2);
 
-		const highlights = (await rpc.call("tools/call", {
-			name: "list_highlights",
-			arguments: { limit: 3 },
-		})) as { content: Array<{ text: string }>; isError?: boolean };
-		const hlParsed = JSON.parse(highlights.content[0]!.text) as {
-			items: Array<unknown>;
-		};
-		expect(hlParsed.items.length).toBeLessThanOrEqual(3);
+		const tagged = await callTool("search", {
+			query: "quokkas",
+			tag: "animals",
+		});
+		expect(JSON.parse(tagged.text).results).toMatchObject([
+			{ type: "bookmark", title: "A guide to quokkas" },
+		]);
 
+		const unknownTag = await callTool("search", {
+			query: "quokkas",
+			tag: "nope",
+		});
+		expect(unknownTag.isError).toBe(true);
+		expect(unknownTag.text).toContain('no tag named "nope"');
+
+		const highlights = await callTool("list_highlights", {});
+		expect(JSON.parse(highlights.text).items).toMatchObject([
+			{ text: "Quokkas are cheerful" },
+		]);
 		await mcp.kill();
 	});
+}
 
-	test("exits 1 on startup with no API key configured", async () => {
-		const mcp = spawnMcp({
-			// no apiKey — the fixture deletes GLOSS_API_KEY from the env
-			configDir: "/tmp/gloss-mcp-no-key-" + Date.now(),
-		});
-		const code = await mcp.waitForExit(5_000);
-		expect(code).not.toBe(0);
-		expect(mcp.stderr()).toMatch(/No API key configured/);
-	});
+test("the MCP server explains a missing API key", async () => {
+	const mcp = spawnMcp({ configDir: createTmpConfigDir() });
+	expect(await mcp.waitForExit(10_000)).not.toBe(0);
+	expect(mcp.stderr()).toContain("No API key configured");
 });

@@ -1,7 +1,12 @@
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 
-import { selectorValidator } from "./lib/validators";
+import {
+	curiusTroubleValidator,
+	missingItemValidator,
+	selectorValidator,
+	visibilityValidator,
+} from "./lib/validators";
 
 // Enum-like validators (replacing PostgreSQL pgEnum)
 export const visibility = v.union(
@@ -56,11 +61,29 @@ export default defineSchema({
 		profileVisibility: v.optional(
 			v.union(v.literal("private"), v.literal("friends"), v.literal("public"))
 		),
+		// The one-time "also on your Curius" message was shown.
+		curiusFirstSendShown: v.optional(v.boolean()),
 		highlightsVisibility: v.optional(
 			v.union(v.literal("private"), v.literal("friends"), v.literal("public"))
 		),
 		bookmarksVisibility: v.optional(
 			v.union(v.literal("private"), v.literal("friends"), v.literal("public"))
+		),
+		// What `bookmarksVisibility` was when it was first changed. Bookmarks
+		// without an audience of their own keep it (convex/lib/audience.ts).
+		olderBookmarksVisibility: v.optional(visibilityValidator),
+		// A change of audience for saved pages under way
+		// (convex/lib/audienceChange.ts).
+		audienceChange: v.optional(
+			v.object({
+				// Audiences still to go through, and where in the first one.
+				from: v.array(visibilityValidator),
+				to: visibilityValidator,
+				stored: v.optional(v.boolean()),
+				cursor: v.union(v.string(), v.null()),
+				startedAt: v.number(),
+				stepAt: v.number(),
+			})
 		),
 		// Display preferences (what I see when browsing)
 		highlightDisplayFilter: v.optional(
@@ -82,7 +105,25 @@ export default defineSchema({
 	})
 		.index("by_username", ["username"])
 		.index("by_email", ["email"])
-		.index("by_authId", ["authId"]),
+		.index("by_authId", ["authId"])
+		// Powers people search. Text search matches the last word as a prefix.
+		.searchIndex("search_name", { searchField: "name" }),
+
+	// Running totals per user, maintained by convex/lib/stats.ts.
+	userStats: defineTable({
+		userId: v.id("users"),
+		private: v.number(),
+		friends: v.number(),
+		public: v.number(),
+		bookmarks: v.number(),
+		// The same bookmarks by audience, but for rows that have none yet.
+		bookmarksPrivate: v.optional(v.number()),
+		bookmarksFriends: v.optional(v.number()),
+		bookmarksPublic: v.optional(v.number()),
+		// Imported and untouched since: what undoing the import would remove.
+		importedPages: v.optional(v.number()),
+		importedHighlights: v.optional(v.number()),
+	}).index("by_userId", ["userId"]),
 
 	// ──────────────────────────────────────────────
 	// Highlights
@@ -96,6 +137,8 @@ export default defineSchema({
 		selector: selectorValidator,
 		// Denormalized highlighted text for display/search
 		text: v.string(),
+		// The page's title. Older rows lack it; see `pageTitle`.
+		title: v.optional(v.string()),
 		visibility: v.union(
 			v.literal("private"),
 			v.literal("friends"),
@@ -107,9 +150,28 @@ export default defineSchema({
 		importSource: v.optional(v.string()),
 		externalId: v.optional(v.string()),
 		importedAt: v.optional(v.float64()),
+		// The user asked for this one to go to Curius too, and it was eligible
+		// (convex/lib/curiusSync.ts).
+		toCurius: v.optional(v.boolean()),
+		curiusLinkId: v.optional(v.string()),
+		curiusHighlightId: v.optional(v.string()),
+		// Who first put it on Curius. Gloss may only remove its own there.
+		curiusOrigin: v.optional(v.union(v.literal("gloss"), v.literal("curius"))),
+		// The Curius account Gloss put it on; another one can't remove it.
+		curiusAccount: v.optional(v.string()),
+		// When the user made the highlight; for imports, the original date.
+		// Lists and feeds sort by it. Always written, optional only for rows
+		// older than the field (see convex/migrations.ts).
+		savedAt: v.optional(v.float64()),
 		updatedAt: v.optional(v.float64()),
 	})
 		.index("by_userId", ["userId"])
+		.index("by_userId_curiusHighlightId", ["userId", "curiusHighlightId"])
+		.index("by_userId_savedAt", ["userId", "savedAt"])
+		.index("by_userId_visibility_savedAt", ["userId", "visibility", "savedAt"])
+		.index("by_urlHash_visibility", ["urlHash", "visibility"])
+		.index("by_visibility_urlHash", ["visibility", "urlHash"])
+		.index("by_visibility_savedAt", ["visibility", "savedAt"])
 		.index("by_urlHash", ["urlHash"])
 		.index("by_userId_urlHash", ["userId", "urlHash"])
 		.index("by_visibility", ["visibility"])
@@ -137,6 +199,12 @@ export default defineSchema({
 		urlHash: v.string(),
 		title: v.optional(v.string()),
 		description: v.optional(v.string()),
+		// Always written when saving, even if it equals the owner's setting.
+		// Optional only for rows older than the field, until
+		// `migrations.backfillBookmarkAudience` has run (convex/lib/audience.ts).
+		visibility: v.optional(visibilityValidator),
+		// When the user last chose it for this page in particular.
+		audienceSetAt: v.optional(v.number()),
 		// Metadata for rich link previews
 		favicon: v.optional(v.string()),
 		ogImage: v.optional(v.string()),
@@ -144,14 +212,52 @@ export default defineSchema({
 		siteName: v.optional(v.string()),
 		// Denormalized content for FTS
 		searchContent: v.optional(v.string()),
+		// Same meaning as on `highlights`.
+		savedAt: v.optional(v.float64()),
+		// The user's own note, brought over from Curius. Private to them.
+		note: v.optional(v.string()),
+		importSource: v.optional(v.string()),
+		importedAt: v.optional(v.float64()),
+		// Set by the user's own changes, which undoing an import respects.
+		updatedAt: v.optional(v.float64()),
+		// The user asked for this one to go to Curius too, and it was eligible
+		// (convex/lib/curiusSync.ts).
+		toCurius: v.optional(v.boolean()),
+		curiusLinkId: v.optional(v.string()),
+		// Who first put it on Curius. Gloss may only remove its own there.
+		curiusOrigin: v.optional(v.union(v.literal("gloss"), v.literal("curius"))),
+		// The Curius account Gloss put it on; another one can't remove it.
+		curiusAccount: v.optional(v.string()),
 	})
 		.index("by_userId", ["userId"])
+		.index("by_userId_savedAt", ["userId", "savedAt"])
+		.index("by_userId_visibility_savedAt", ["userId", "visibility", "savedAt"])
+		.index("by_userId_visibility_curiusLinkId", [
+			"userId",
+			"visibility",
+			"curiusLinkId",
+		])
+		.index("by_userId_importSource", ["userId", "importSource"])
 		.index("by_urlHash", ["urlHash"])
 		.index("by_userId_urlHash", ["userId", "urlHash"])
 		.searchIndex("search_content", {
 			searchField: "searchContent",
-			filterFields: ["userId"],
+			filterFields: ["userId", "visibility"],
 		}),
+
+	// Ids clients gave to what they created, so that a repeated request finds
+	// the first one's result (convex/lib/retries.ts). Kept for 30 days, also
+	// after the item is deleted.
+	clientCreates: defineTable({
+		userId: v.id("users"),
+		table: v.union(
+			v.literal("highlights"),
+			v.literal("comments"),
+			v.literal("bookmarks")
+		),
+		clientId: v.string(),
+		itemId: v.string(),
+	}).index("by_userId_table_clientId", ["userId", "table", "clientId"]),
 
 	// ──────────────────────────────────────────────
 	// Comments (marginalia)
@@ -259,13 +365,52 @@ export default defineSchema({
 	// ──────────────────────────────────────────────
 	curiusCredentials: defineTable({
 		userId: v.id("users"),
-		token: v.string(),
-		// ms since epoch; derived from the JWT's `exp` claim at connect time
-		// so the popup/settings can warn before the token dies. Optional for
-		// forward compatibility with rows written before the field existed.
+		// Left by an old integration. migrations.purgeCuriusTokens clears them.
+		token: v.optional(v.string()),
 		tokenExpiresAt: v.optional(v.float64()),
 		curiusUserId: v.optional(v.string()),
+		legacyUserId: v.optional(v.string()),
 		curiusUsername: v.optional(v.string()),
+		displayName: v.optional(v.string()),
+		expectedLinks: v.optional(v.number()),
+		dropped: v.optional(v.number()),
+		// The user's answer to whether new saves go to Curius too. Absent means
+		// they were never asked, which is not a yes.
+		sendNewSaves: v.optional(v.boolean()),
+		// Set once Curius confirmed whose account this is and the user agreed
+		// to connect it. Rows without it come from the old integration.
+		connectedAt: v.optional(v.number()),
+		// The current run of failed requests, if any.
+		trouble: v.optional(curiusTroubleValidator),
+		// Curius turned a save away (403). Stands until writes are switched.
+		refusedAt: v.optional(v.number()),
+		// Sends since the last longer pause, to space them out.
+		sendBurst: v.optional(v.object({ count: v.number(), lastAt: v.number() })),
+		lastSentAt: v.optional(v.number()),
+		brokeAt: v.optional(v.number()),
+		// The import: who sees it, what didn't come over, and undoing it.
+		importVisibility: v.optional(visibilityValidator),
+		missing: v.optional(v.array(missingItemValidator)),
+		undoing: v.optional(v.boolean()),
+		// Where a running import has got to, so it can pick up again.
+		importJob: v.optional(
+			v.object({
+				runId: v.string(),
+				phase: v.union(
+					v.literal("saved"),
+					v.literal("toRead"),
+					v.literal("index")
+				),
+				page: v.number(),
+				// First link of the page before, to notice a page repeating.
+				lastFirstId: v.optional(v.string()),
+				attempts: v.number(),
+			})
+		),
+		// When the user last looked at friends' Curius saves, and when Gloss
+		// last asked for them.
+		feedSeenAt: v.optional(v.number()),
+		feedRequestedAt: v.optional(v.number()),
 		lastVerifiedAt: v.optional(v.float64()),
 		updatedAt: v.optional(v.float64()),
 		lastImportStatus: v.optional(
@@ -276,8 +421,108 @@ export default defineSchema({
 		lastImportError: v.optional(v.string()),
 		linksProcessed: v.optional(v.number()),
 		highlightsImported: v.optional(v.number()),
+	})
+		.index("by_userId", ["userId"])
+		.index("by_curiusUserId", ["curiusUserId"])
+		.index("by_lastImportStatus", ["lastImportStatus", "updatedAt"])
+		.index("by_feedSeenAt", ["feedSeenAt"])
+		.index("by_brokeAt", ["brokeAt"]),
+
+	// Curius sessions, sealed (lib/curiusSession.ts). Only curiusSessions.ts
+	// reads the sealed part, and nothing of it may be returned to a client.
+	curiusSessions: defineTable({
+		userId: v.id("users"),
+		sealed: v.object({
+			keyVersion: v.string(),
+			iv: v.bytes(),
+			ciphertext: v.bytes(),
+		}),
+		// Present until the user confirms this is the account they meant.
+		pending: v.optional(
+			v.object({
+				curiusUserId: v.string(),
+				legacyUserId: v.optional(v.string()),
+				handle: v.string(),
+				name: v.string(),
+				counts: v.object({
+					pages: v.number(),
+					toRead: v.number(),
+					highlights: v.union(v.number(), v.null()),
+				}),
+				expiresAt: v.number(),
+			})
+		),
 	}).index("by_userId", ["userId"]),
 
+	// Saves and deletions waiting to be repeated on Curius. Always empty while
+	// saving to Curius is unavailable.
+	curiusOutbox: defineTable({
+		userId: v.id("users"),
+		kind: v.union(
+			v.literal("saveBookmark"),
+			v.literal("saveHighlight"),
+			v.literal("deleteHighlight")
+		),
+		// Fixed for the life of the job, so Curius can recognize a repeat.
+		operationId: v.string(),
+		// Jobs for the same page run one at a time, in order.
+		urlHash: v.string(),
+		bookmarkId: v.optional(v.id("bookmarks")),
+		highlightId: v.optional(v.id("highlights")),
+		// What to delete there.
+		curiusId: v.optional(v.string()),
+		attempts: v.number(),
+		// Attempts that failed in a way that casts doubt on the job itself.
+		rejections: v.number(),
+		queuedAt: v.number(),
+		nextAttemptAt: v.number(),
+		leaseToken: v.optional(v.string()),
+		leaseExpiresAt: v.optional(v.number()),
+	})
+		.index("by_userId", ["userId"])
+		.index("by_nextAttemptAt", ["nextAttemptAt"])
+		.index("by_bookmarkId", ["bookmarkId"])
+		.index("by_highlightId", ["highlightId"]),
+
+	// One row: deployment-wide Curius switches. See curiusOutbox.control.
+	curiusControl: defineTable({
+		writes: v.union(
+			v.literal("unavailable"),
+			v.literal("paused"),
+			v.literal("on")
+		),
+		writesChangedAt: v.number(),
+		reads: v.union(v.literal("paused"), v.literal("on")),
+		readsChangedAt: v.number(),
+	}),
+
+	// Development only: what Curius would answer for a test user, and what was
+	// asked of it (convex/curiusFake.ts). Ignored without ALLOW_DEV_MINT.
+	curiusFakes: defineTable({
+		userId: v.id("users"),
+		savingToCurius: v.optional(v.boolean()),
+		timings: v.optional(v.record(v.string(), v.number())),
+		account: v.optional(v.any()),
+		library: v.optional(v.any()),
+		friendHighlights: v.optional(v.any()),
+		following: v.optional(v.any()),
+		failWith: v.optional(v.number()),
+		failWritesWith: v.optional(v.number()),
+		requests: v.array(v.any()),
+	}).index("by_userId", ["userId"]),
+
+	// A user's private note of which Curius person is which Gloss user. Never
+	// shown to anyone else, and proof of nothing.
+	curiusPersonLinks: defineTable({
+		ownerId: v.id("users"),
+		curiusPersonId: v.string(),
+		userId: v.id("users"),
+	})
+		.index("by_ownerId_curiusPersonId", ["ownerId", "curiusPersonId"])
+		.index("by_userId", ["userId"]),
+
+	// Unused since Curius identities stopped being verifiable. Emptied by
+	// migrations.purgeCuriusTokens; droppable once that has run everywhere.
 	curiusUserMappings: defineTable({
 		curiusUserId: v.string(),
 		curiusUsername: v.string(),
@@ -289,15 +534,22 @@ export default defineSchema({
 		.index("by_curiusUserId", ["curiusUserId"])
 		.index("by_glossUserId", ["glossUserId"]),
 
-	// Per-user cache of the Curius activity feed, split by kind so the
-	// dashboard's highlights section and bookmarks section can be fed
-	// independently. TTL is enforced at read time via `fetchedAt`.
+	// Each user's own snapshot of their Curius friends' activity, pushed by
+	// their extension. "highlights" and "bookmarks" are kinds from the old
+	// server-side cache.
 	curiusActivityCache: defineTable({
 		userId: v.id("users"),
-		kind: v.union(v.literal("highlights"), v.literal("bookmarks")),
+		kind: v.union(
+			v.literal("feed"),
+			v.literal("following"),
+			v.literal("highlights"),
+			v.literal("bookmarks")
+		),
 		payload: v.any(),
 		fetchedAt: v.float64(),
-	}).index("by_userId_kind", ["userId", "kind"]),
+	})
+		.index("by_userId_kind", ["userId", "kind"])
+		.index("by_fetchedAt", ["fetchedAt"]),
 
 	// ──────────────────────────────────────────────
 	// CLI auth pending (for OAuth + PKCE flow)
@@ -310,5 +562,7 @@ export default defineSchema({
 		authCode: v.optional(v.string()),
 		userId: v.optional(v.id("users")),
 		expiresAt: v.float64(),
-	}).index("by_state", ["state"]),
+	})
+		.index("by_state", ["state"])
+		.index("by_userId", ["userId"]),
 });

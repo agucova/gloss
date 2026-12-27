@@ -1,8 +1,6 @@
 { pkgs, lib, config, ... }:
 
 {
-  dotenv.enable = true;
-
   # Core packages for development
   packages = with pkgs; [
     bun

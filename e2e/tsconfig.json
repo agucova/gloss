@@ -1,0 +1,10 @@
+{
+	"extends": "../packages/config/tsconfig.base.json",
+	"compilerOptions": {
+		"noEmit": true,
+		"jsx": "react-jsx",
+		"lib": ["ESNext", "DOM", "DOM.Iterable"],
+		"types": ["bun"]
+	},
+	"include": ["**/*.ts", "**/*.tsx", "../playwright.config.ts"]
+}

@@ -1,17 +1,10 @@
-import { createFileRoute, redirect } from "@tanstack/react-router";
+import { createFileRoute } from "@tanstack/react-router";
 
-import { BookshelfPage } from "@/components/bookshelf";
-import { authClient } from "@/lib/auth-client";
+import { LibraryPage } from "@/components/library/library-page";
+import { requireSession } from "@/lib/require-session";
 
 export const Route = createFileRoute("/library")({
-	component: BookshelfPage,
-	beforeLoad: async () => {
-		const session = await authClient.getSession();
-		if (!session.data) {
-			throw redirect({
-				to: "/login",
-			});
-		}
-		return { session: session.data };
-	},
+	component: LibraryPage,
+	beforeLoad: requireSession,
+	head: () => ({ meta: [{ title: "Library · Gloss" }] }),
 });

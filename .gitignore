@@ -65,3 +65,5 @@ temp
 # devenv
 .devenv
 .devenv.flake.nix
+# Extension builds (parallel e2e builds use suffixed directories)
+.output*

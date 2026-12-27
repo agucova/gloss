@@ -9,13 +9,9 @@ import { LandingTopBar } from "./landing-top-bar";
 export function Landing() {
 	return (
 		<div
-			className="relative min-h-screen w-full text-landing-ink"
+			className="min-h-svh w-full bg-landing-surface text-landing-ink"
 			style={{ colorScheme: "light" }}
 		>
-			<div
-				aria-hidden="true"
-				className="fixed inset-0 -z-10 bg-landing-surface"
-			/>
 			<div className="mx-auto flex w-full max-w-[1440px] flex-col">
 				<LandingBanner />
 				<LandingTopBar />

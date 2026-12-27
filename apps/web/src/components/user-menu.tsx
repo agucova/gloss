@@ -1,4 +1,7 @@
-import { Link, useNavigate } from "@tanstack/react-router";
+import { api } from "@convex/_generated/api";
+import { useNavigate } from "@tanstack/react-router";
+import { useQuery } from "convex/react";
+import { toast } from "sonner";
 
 import {
 	DropdownMenu,
@@ -10,37 +13,35 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { authClient } from "@/lib/auth-client";
 
+import { Avatar } from "./ui/avatar";
 import { Button } from "./ui/button";
 import { Skeleton } from "./ui/skeleton";
 
 export default function UserMenu() {
 	const navigate = useNavigate();
-	const { data: session, isPending } = authClient.useSession();
+	const me = useQuery(api.users.getMe);
 
-	if (isPending) {
-		return <Skeleton className="h-9 w-24" />;
+	if (!me) return <Skeleton className="h-9 w-9 rounded-md sm:w-24" />;
+
+	async function signOut() {
+		const { error } = await authClient.signOut();
+		if (error) {
+			toast.error("Couldn't sign you out. Please try again.");
+			return;
+		}
+		await navigate({ to: "/" });
 	}
-
-	if (!session) {
-		return (
-			<Link to="/login">
-				<Button variant="outline">Sign In</Button>
-			</Link>
-		);
-	}
-
-	const displayName =
-		session.user.name ||
-		(session.user as { username?: string }).username ||
-		session.user.email?.split("@")[0] ||
-		"Account";
 
 	return (
 		<DropdownMenu>
-			<DropdownMenuTrigger render={<Button variant="outline" />}>
-				{displayName}
+			<DropdownMenuTrigger
+				aria-label={`Account menu for ${me.name}`}
+				render={<Button className="px-1.5 sm:px-2" variant="ghost" />}
+			>
+				<Avatar image={me.image} name={me.name} size="xs" />
+				<span className="hidden max-w-40 truncate sm:block">{me.name}</span>
 			</DropdownMenuTrigger>
-			<DropdownMenuContent className="bg-card">
+			<DropdownMenuContent align="end">
 				<DropdownMenuGroup>
 					<DropdownMenuItem onClick={() => navigate({ to: "/profile" })}>
 						Profile
@@ -49,22 +50,7 @@ export default function UserMenu() {
 						Settings
 					</DropdownMenuItem>
 					<DropdownMenuSeparator />
-					<DropdownMenuItem
-						onClick={() => {
-							authClient.signOut({
-								fetchOptions: {
-									onSuccess: () => {
-										navigate({
-											to: "/",
-										});
-									},
-								},
-							});
-						}}
-						variant="destructive"
-					>
-						Sign Out
-					</DropdownMenuItem>
+					<DropdownMenuItem onClick={signOut}>Sign out</DropdownMenuItem>
 				</DropdownMenuGroup>
 			</DropdownMenuContent>
 		</DropdownMenu>

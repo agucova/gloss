@@ -11,16 +11,42 @@
 
 type Request =
 	| { type: "PING" }
-	| { type: "RUN_IMPORT" }
-	| { type: "TOKEN_REVOKED" }
-	| { type: "START_CONNECT" };
+	/** Whether a Curius session has been noticed. Contacts nobody. */
+	| { type: "CURIUS_SEEN" }
+	/** Hands the Curius login to our server. Only ever sent from a click. */
+	| ({ type: "CURIUS_START" } & CuriusStartOptions)
+	/** Stops waiting for the person to log in to Curius. */
+	| { type: "CURIUS_CANCEL" };
 
-export type StartConnectResult =
-	| {
-			started: true;
-			mode: "already-connected" | "reading" | "opened-tab";
-	  }
-	| { error: string };
+export interface CuriusStartOptions {
+	/** Open Curius, and wait until a different account is logged in. */
+	switchAccount?: true;
+}
+
+const START_ERRORS = [
+	/** Curius no longer accepts the login. */
+	"login",
+	"unreachable",
+	/** Another Gloss account already uses this Curius account. */
+	"taken",
+	/** Curius answers in a way we can't read. */
+	"changed",
+	/** The extension isn't signed in to Gloss. */
+	"signed_out",
+] as const;
+
+/**
+ * - `sent`: our server has the login, and `curius.getPending` the account.
+ * - `reconnected`: the same account as before, with nothing to confirm.
+ * - `waiting`: Curius's login page is open, and the extension will finish.
+ * - `failed`: anything else, including no answer.
+ */
+export type CuriusStart =
+	| "sent"
+	| "reconnected"
+	| "waiting"
+	| "failed"
+	| (typeof START_ERRORS)[number];
 
 interface PendingResolver {
 	resolve: (value: unknown) => void;
@@ -69,7 +95,7 @@ export function sendToExtension(
 		}, timeoutMs);
 		pending.set(requestId, { resolve, timer });
 		window.postMessage(
-			{ source: "gloss-web", type: message.type, requestId },
+			{ ...message, source: "gloss-web", requestId },
 			window.location.origin
 		);
 	});
@@ -83,4 +109,32 @@ export function sendToExtension(
 export async function pingExtension(timeoutMs = 3000): Promise<boolean> {
 	const result = await sendToExtension({ type: "PING" }, timeoutMs);
 	return result !== null;
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+	return typeof value === "object" && value !== null
+		? (value as Record<string, unknown>)
+		: {};
+}
+
+/**
+ * Hand the Curius login to our server. Chrome allows its permission step only
+ * during a click, so call this from the handler with nothing awaited before.
+ */
+export async function startCurius(
+	options?: CuriusStartOptions
+): Promise<CuriusStart> {
+	const result = asRecord(
+		await sendToExtension({ type: "CURIUS_START", ...options }, 20_000)
+	);
+	if (result.waiting === true) return "waiting";
+	if (result.ok === true) {
+		return result.reconnected === true ? "reconnected" : "sent";
+	}
+	return START_ERRORS.find((known) => known === result.error) ?? "failed";
+}
+
+export async function hasSeenCurius(): Promise<boolean> {
+	const result = asRecord(await sendToExtension({ type: "CURIUS_SEEN" }));
+	return result.seen === true;
 }

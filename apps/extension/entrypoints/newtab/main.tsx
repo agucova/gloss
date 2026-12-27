@@ -1,36 +1,28 @@
 /** @jsxImportSource react */
-import { ConvexProvider, ConvexReactClient } from "convex/react";
-import React from "react";
-import ReactDOM from "react-dom/client";
+import { ConvexProviderWithAuth, ConvexReactClient } from "convex/react";
+import { StrictMode } from "react";
+import { createRoot } from "react-dom/client";
 
 import { CONVEX_URL } from "../../utils/env";
-import { sendMessage } from "../../utils/messages";
 import App from "./app";
+import { SessionProvider, useExtensionAuth } from "./session";
+import { applyCachedTheme } from "./theme";
 import "./style.css";
+
+// Before the first render, so a dark new tab never flashes white.
+applyCachedTheme();
 
 const convex = new ConvexReactClient(CONVEX_URL);
 
-// The newtab borrows its Convex JWT from the background service worker via the
-// message bridge. The background is the auth holder (it calls Better-Auth's
-// `/api/auth/convex/token` and caches the JWT); this callback is invoked by
-// Convex whenever the client needs a fresh token. Returning `null` flips the
-// client into the unauthenticated state.
-convex.setAuth(async () => {
-	try {
-		const response = await sendMessage({ type: "GET_CONVEX_JWT" });
-		return response.token ?? null;
-	} catch {
-		return null;
-	}
-});
-
 const rootElement = document.getElementById("root");
 if (rootElement) {
-	ReactDOM.createRoot(rootElement).render(
-		<React.StrictMode>
-			<ConvexProvider client={convex}>
-				<App />
-			</ConvexProvider>
-		</React.StrictMode>
+	createRoot(rootElement).render(
+		<StrictMode>
+			<SessionProvider>
+				<ConvexProviderWithAuth client={convex} useAuth={useExtensionAuth}>
+					<App />
+				</ConvexProviderWithAuth>
+			</SessionProvider>
+		</StrictMode>
 	);
 }

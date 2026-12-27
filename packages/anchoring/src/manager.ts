@@ -1,470 +1,415 @@
 /**
- * HighlightManager - SPA-aware highlight lifecycle management.
- *
- * Coordinates between anchoring, highlighting, and observers to provide
- * a high-level API for managing highlights in browser extensions.
+ * Keeps a set of highlights placed on a page that keeps changing.
  */
 
-import type {
-	ActiveHighlight,
-	AnchorResult,
-	AnnotationSelector,
-	Highlight,
-	HighlightColor,
-	HighlightEvent,
-	HighlightManagerOptions,
-	HighlightManagerState,
-} from "./types";
+import type { Highlight, PlacedHighlight } from "./types";
 
-import { anchor } from "./anchor";
-import { describe, describeSelection } from "./describe";
-import { highlightRange, injectHighlightStyles } from "./highlight";
-import { DomMutationObserver } from "./observers/mutation";
-import { type TextIndex, buildTextIndex } from "./utils/text";
+import { anchor, CONFIDENT } from "./anchor";
+import { Painter } from "./painter";
+import { foldText, IGNORE_ATTRIBUTE, TextIndex } from "./text-index";
 
-/** Default highlight color (semi-transparent yellow) */
-const DEFAULT_COLOR = "rgba(255, 235, 59, 0.4)";
-
-/** Default debounce interval for re-anchoring */
-const DEFAULT_DEBOUNCE_MS = 100;
-
-/**
- * Whether a live highlight has lost its DOM elements.
- *
- * Partial loss counts: once any `<mark>` is gone the highlight no longer
- * covers its full text, and re-anchoring rebuilds it in one piece. Highlights
- * that produced no elements at all (an empty range) are left alone — there is
- * nothing to lose, and demoting them would retry them on every tick forever.
- */
-function isDetached(active: ActiveHighlight): boolean {
-	return (
-		active.elements.length > 0 &&
-		active.elements.some((element) => !element.isConnected)
-	);
+export interface HighlightManagerOptions {
+	/**
+	 * Where to look for text. A function because client-side navigation can
+	 * replace `document.body` itself.
+	 */
+	root?: () => Element;
+	/** Called whenever highlights are placed, moved, lost or removed. */
+	onChange?: () => void;
+	/** Called with an open shadow root that a highlight was placed in. */
+	onShadowRoot?: (root: ShadowRoot) => void;
+	/** Quiet time after which approximate matches are accepted. */
+	settleMs?: number;
 }
 
-/**
- * High-level manager for highlight lifecycle in SPAs.
- *
- * Features:
- * - Add/remove highlights with automatic anchoring
- * - Create highlights from user selection
- * - DOM mutation watching (re-anchors orphaned highlights)
- * - Recovery of highlights whose elements a re-render threw away
- * - Event callbacks for highlight interactions
- *
- * Navigation is the host application's concern: the manager can tear
- * highlights down but has no way to fetch the next page's highlights, so the
- * app detects navigation and calls `clear()` followed by `load()`.
- *
- * @example
- * ```typescript
- * const manager = new HighlightManager({
- *   onEvent: (event) => {
- *     if (event.type === 'click') {
- *       showHighlightPopover(event.highlightId);
- *     }
- *   },
- * });
- *
- * // Load saved highlights
- * await manager.load(savedHighlights);
- *
- * // Start observing
- * manager.observe();
- *
- * // Create from selection
- * document.addEventListener('mouseup', () => {
- *   const selector = manager.createFromSelection('new-id', '#ffff00');
- *   if (selector) {
- *     saveToDatabase(selector);
- *   }
- * });
- * ```
- */
+export type Emphasis = "hover" | "active";
+
+/** Shortest gap between two sweeps of a busy page. */
+const MIN_SWEEP_GAP_MS = 150;
+const MAX_SWEEP_GAP_MS = 3000;
+/** Sweeps stay under a tenth of the main thread's time. */
+const SWEEP_COST_MULTIPLE = 10;
+/** A sweep this cheap can run before the browser paints. */
+const SYNC_SWEEP_BUDGET_MS = 6;
+const DEFAULT_SETTLE_MS = 1000;
+/** Accept approximate matches by now even if the page never goes quiet. */
+const MAX_SETTLE_WAIT_MS = 5000;
+/** Approximate matching is expensive, so each highlight gets a few tries. */
+const MAX_APPROXIMATE_TRIES = 6;
+
+function isIgnored(node: Node): boolean {
+	return node instanceof Element && node.hasAttribute(IGNORE_ATTRIBUTE);
+}
+
 export class HighlightManager {
-	private readonly root: Element;
-	private readonly debounceMs: number;
-	private readonly defaultColor: HighlightColor;
-	private readonly onEvent: ((event: HighlightEvent) => void) | undefined;
+	private readonly root: () => Element;
+	private readonly onChange: (() => void) | undefined;
+	private readonly onShadowRoot: ((root: ShadowRoot) => void) | undefined;
+	private readonly settleMs: number;
 
-	// State
-	private readonly highlights = new Map<string, ActiveHighlight>();
-	private readonly orphaned = new Set<string>();
-	private readonly pendingHighlights = new Map<string, Highlight>();
+	private readonly highlights = new Map<string, Highlight>();
+	private readonly placed = new Map<string, PlacedHighlight>();
+	/** Folded text each placed range covered when it was placed. */
+	private readonly placedText = new Map<string, string>();
+	private readonly approximateTries = new Map<string, number>();
+	private readonly emphasis = new Map<Emphasis, string>();
+	private readonly painter = new Painter();
 
-	// Observers
-	private mutationObserver: DomMutationObserver | null = null;
-	private isObserving = false;
+	private observer: MutationObserver | null = null;
+	private observedRoots = new WeakSet<Node>();
+	private sweepTimer: ReturnType<typeof setTimeout> | null = null;
+	private settleTimer: ReturnType<typeof setTimeout> | null = null;
+	private unsettledSince: number | null = null;
+	private settled = false;
+	private lastSweepAt = Number.NEGATIVE_INFINITY;
+	private lastSweepCost = 0;
+	private lastText: string | null = null;
 
 	constructor(options: HighlightManagerOptions = {}) {
-		this.root = options.root ?? document.body;
-		this.debounceMs = options.debounceMs ?? DEFAULT_DEBOUNCE_MS;
-		this.defaultColor = options.defaultColor ?? DEFAULT_COLOR;
-		this.onEvent = options.onEvent;
+		this.root = options.root ?? (() => document.body);
+		this.onChange = options.onChange;
+		this.onShadowRoot = options.onShadowRoot;
+		this.settleMs = options.settleMs ?? DEFAULT_SETTLE_MS;
 	}
 
-	// =========================================================================
-	// Core API
-	// =========================================================================
+	// ─── Contents ────────────────────────────────────────
 
-	/**
-	 * Add a highlight to the page.
-	 *
-	 * @param highlight - The highlight to add
-	 * @returns AnchorResult if successful, null if orphaned
-	 */
-	add(highlight: Highlight): AnchorResult | null {
-		// Adding a highlight whose ID already exists must replace the prior DOM
-		// overlay. Without this, repeated loads (SPA nav, bridge refresh, retries)
-		// leak the old <mark> elements and stack overlays on top of each other.
-		const existing = this.highlights.get(highlight.id);
-		if (existing) {
-			existing.cleanup();
-			this.highlights.delete(highlight.id);
-		}
-
-		// Try to anchor
-		const result = anchor(highlight.selector, { root: this.root });
-
-		if (!result) {
-			// Store as orphaned for later retry
-			this.markOrphaned(highlight);
-			return null;
-		}
-
-		this.install(highlight, result);
-		return result;
-	}
-
-	/**
-	 * Remove a highlight by ID.
-	 */
-	remove(id: string): boolean {
-		const active = this.highlights.get(id);
-		if (active) {
-			active.cleanup();
-			this.highlights.delete(id);
-			return true;
-		}
-
-		// Also remove from orphaned/pending
-		this.orphaned.delete(id);
-		this.pendingHighlights.delete(id);
-		return false;
-	}
-
-	/**
-	 * Load multiple highlights.
-	 *
-	 * @returns Map of ID to success status
-	 */
-	load(highlights: Highlight[]): Map<string, boolean> {
-		const results = new Map<string, boolean>();
-
+	/** Add or replace highlights, placing those the page has text for. */
+	load(highlights: Highlight[]): void {
 		for (const highlight of highlights) {
-			const result = this.add(highlight);
-			results.set(highlight.id, result !== null);
+			this.unplace(highlight.id);
+			this.highlights.set(highlight.id, highlight);
+			this.approximateTries.delete(highlight.id);
 		}
-
-		return results;
+		if (highlights.length > 0) this.sweep({ force: true });
+		this.scheduleSettle();
 	}
 
-	/**
-	 * Clear all highlights.
-	 */
+	remove(id: string): void {
+		if (!this.highlights.delete(id)) return;
+		this.unplace(id);
+		this.approximateTries.delete(id);
+		this.onChange?.();
+	}
+
+	/** Replace a highlight's details, including its ID, without moving it. */
+	update(id: string, next: Highlight): void {
+		if (!this.highlights.delete(id)) return;
+		this.highlights.set(next.id, next);
+		const current = this.placed.get(id);
+		const text = this.placedText.get(id);
+		if (current && text !== undefined) {
+			for (const [emphasis, emphasized] of this.emphasis) {
+				if (emphasized !== id) continue;
+				this.painter.clear(emphasis);
+				this.emphasis.set(emphasis, next.id);
+			}
+			this.unplace(id);
+			this.place({ ...current, highlight: next }, text);
+		}
+		this.onChange?.();
+	}
+
 	clear(): void {
-		// Clean up DOM
-		for (const active of this.highlights.values()) {
-			active.cleanup();
-		}
-
-		// Clear state
+		this.painter.clearAll();
 		this.highlights.clear();
-		this.orphaned.clear();
-		this.pendingHighlights.clear();
+		this.placed.clear();
+		this.placedText.clear();
+		this.approximateTries.clear();
+		this.emphasis.clear();
+		this.lastText = null;
+		this.settled = false;
+		this.unsettledSince = null;
+		this.onChange?.();
+	}
+
+	/** A highlight's place on the page, if it has one. */
+	get(id: string): PlacedHighlight | undefined {
+		return this.placed.get(id);
+	}
+
+	getAll(): Highlight[] {
+		return [...this.highlights.values()];
+	}
+
+	/** Placed highlights in reading order. */
+	getPlaced(): PlacedHighlight[] {
+		return [...this.placed.values()].toSorted((a, b) => {
+			const relation = a.range.startContainer.compareDocumentPosition(
+				b.range.startContainer
+			);
+			if (relation === 0) return a.range.startOffset - b.range.startOffset;
+			return relation & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1;
+		});
 	}
 
 	/**
-	 * Create a highlight from the current browser selection.
-	 *
-	 * @param id - Unique ID for the new highlight
-	 * @param color - Optional color
-	 * @returns The selector if created, null if no valid selection
+	 * Highlights with no place on the page. Empty until the page has settled,
+	 * since before that their text may simply not have loaded.
 	 */
-	createFromSelection(
-		id: string,
-		color?: HighlightColor
-	): AnnotationSelector | null {
-		const selector = describeSelection({ root: this.root });
-		if (!selector) {
-			return null;
-		}
-
-		// Add the highlight immediately
-		const highlight: Highlight = { id, selector, color };
-		this.add(highlight);
-
-		return selector;
+	getUnplaced(): Highlight[] {
+		return this.settled
+			? this.getAll().filter(({ id }) => !this.placed.has(id))
+			: [];
 	}
 
-	/**
-	 * Create a highlight from a DOM Range.
-	 */
-	createFromRange(
-		id: string,
-		range: Range,
-		color?: HighlightColor
-	): AnnotationSelector | null {
-		try {
-			const selector = describe(range, { root: this.root });
-			const highlight: Highlight = { id, selector, color };
-			this.add(highlight);
-			return selector;
-		} catch {
-			return null;
-		}
-	}
+	// ─── Geometry and emphasis ───────────────────────────
 
-	// =========================================================================
-	// Observation
-	// =========================================================================
-
-	/**
-	 * Start observing DOM mutations.
-	 *
-	 * Every debounced mutation tick runs `refresh()`, which is what keeps
-	 * highlights alive on pages that rewrite their content after load.
-	 */
-	observe(): void {
-		if (this.isObserving) {
-			return;
-		}
-		this.isObserving = true;
-
-		// Inject default styles
-		injectHighlightStyles();
-
-		// Watch for DOM mutations
-		this.mutationObserver = new DomMutationObserver(
-			this.root,
-			() => this.refresh(),
-			{ debounceMs: this.debounceMs }
+	/** Client rectangles of a highlight's text, one or more per line. */
+	getRects(id: string): DOMRect[] {
+		// Measured per text node: a range that encloses whole elements reports
+		// their boxes, which are wider than the text in them.
+		const probe = document.createRange();
+		return (this.placed.get(id)?.segments ?? []).flatMap(
+			({ node, start, end }) => {
+				if (!node.isConnected || node.length < end) return [];
+				probe.setStart(node, start);
+				probe.setEnd(node, end);
+				return [...probe.getClientRects()].filter(
+					(rect) => rect.width > 0 && rect.height > 0
+				);
+			}
 		);
-		this.mutationObserver.start();
 	}
 
 	/**
-	 * Stop observing.
+	 * The highlight under a point, or null.
+	 *
+	 * `target` is the innermost element there; requiring it to hold the text
+	 * keeps a sticky header or dialog covering a highlight from triggering it.
 	 */
-	stopObserving(): void {
-		if (!this.isObserving) {
+	hitTest(x: number, y: number, target: Node): PlacedHighlight | null {
+		const targetRoot = target.getRootNode();
+		const hits = [...this.placed.values()].filter(
+			({ highlight, range }) =>
+				range.startContainer.getRootNode() === targetRoot &&
+				range.intersectsNode(target) &&
+				this.getRects(highlight.id).some(
+					(rect) =>
+						x >= rect.left &&
+						x <= rect.right &&
+						y >= rect.top &&
+						y <= rect.bottom
+				)
+		);
+		// Where highlights overlap, the shortest is the hardest to reach.
+		const length = ({ highlight }: PlacedHighlight) =>
+			this.placedText.get(highlight.id)?.length ?? 0;
+		return hits.toSorted((a, b) => length(a) - length(b))[0] ?? null;
+	}
+
+	/** Emphasize one highlight, replacing whichever had that emphasis before. */
+	setEmphasis(emphasis: Emphasis, id: string | null): void {
+		if ((this.emphasis.get(emphasis) ?? null) === id) return;
+		this.painter.clear(emphasis);
+		if (id === null) {
+			this.emphasis.delete(emphasis);
 			return;
 		}
-		this.isObserving = false;
-
-		this.mutationObserver?.stop();
-		this.mutationObserver = null;
+		this.emphasis.set(emphasis, id);
+		const placed = this.placed.get(id);
+		if (placed) this.painter.add(emphasis, placed.parts);
 	}
 
-	/**
-	 * Reconcile every highlight with the current DOM.
-	 *
-	 * Two things can happen between ticks: a re-render can throw away the
-	 * `<mark>` elements of a highlight the manager still considers live, and
-	 * content an orphan needs can appear. Both are handled here — detached
-	 * highlights are demoted to orphans, then every orphan is retried.
-	 *
-	 * Runs automatically on each debounced mutation tick while observing; call
-	 * it directly after changing the page in a way the observer cannot see.
-	 */
-	refresh(): void {
-		this.dropDetached();
+	// ─── Following the page ──────────────────────────────
 
-		if (this.orphaned.size === 0) {
-			return;
-		}
-
-		// One text snapshot serves the whole sweep. Installing a highlight
-		// splits text nodes but leaves the characters in them untouched, so the
-		// index stays accurate as orphans are restored one by one.
-		this.reanchorOrphaned(buildTextIndex(this.root));
+	/** Start following DOM changes. */
+	observe(): void {
+		if (this.observer) return;
+		this.observer = new MutationObserver((records) => this.onMutation(records));
+		this.observedRoots = new WeakSet();
+		this.observeRoot(document.documentElement);
 	}
 
-	/**
-	 * Clean up everything.
-	 */
 	destroy(): void {
-		this.stopObserving();
+		this.observer?.disconnect();
+		this.observer = null;
+		if (this.sweepTimer !== null) clearTimeout(this.sweepTimer);
+		if (this.settleTimer !== null) clearTimeout(this.settleTimer);
+		this.sweepTimer = null;
+		this.settleTimer = null;
 		this.clear();
 	}
 
-	// =========================================================================
-	// State Access
-	// =========================================================================
-
-	/**
-	 * Get current state.
-	 */
-	getState(): HighlightManagerState {
-		return {
-			highlights: new Map(this.highlights),
-			orphaned: new Set(this.orphaned),
-			url: location.href,
-		};
+	/** Re-check every highlight against the page now. */
+	refresh(): void {
+		this.sweep({ force: true });
 	}
 
-	/**
-	 * Get a highlight by ID.
-	 */
-	get(id: string): ActiveHighlight | undefined {
-		return this.highlights.get(id);
-	}
-
-	/**
-	 * Check if a highlight exists.
-	 */
-	has(id: string): boolean {
-		return this.highlights.has(id) || this.orphaned.has(id);
-	}
-
-	/**
-	 * Get all highlight IDs.
-	 */
-	getIds(): string[] {
-		return Array.from(this.highlights.keys());
-	}
-
-	/**
-	 * Get orphaned highlight IDs.
-	 */
-	getOrphanedIds(): string[] {
-		return Array.from(this.orphaned);
-	}
-
-	/**
-	 * Check if observing.
-	 */
-	isActive(): boolean {
-		return this.isObserving;
-	}
-
-	// =========================================================================
-	// Private Methods
-	// =========================================================================
-
-	/**
-	 * Wrap an anchored range in `<mark>` elements and record it as live.
-	 */
-	private install(highlight: Highlight, result: AnchorResult): void {
-		const color = highlight.color ?? this.defaultColor;
-		const { elements, cleanup } = highlightRange(result.range, {
-			id: highlight.id,
-			color,
-			onClick: (event) =>
-				this.emitEvent({ type: "click", highlightId: highlight.id, event }),
-			onMouseEnter: (event) =>
-				this.emitEvent({
-					type: "mouseenter",
-					highlightId: highlight.id,
-					event,
-				}),
-			onMouseLeave: (event) =>
-				this.emitEvent({
-					type: "mouseleave",
-					highlightId: highlight.id,
-					event,
-				}),
-		});
-
-		const active: ActiveHighlight = {
-			highlight,
-			range: result.range,
-			elements,
-			method: result.method,
-			cleanup,
-		};
-
-		this.highlights.set(highlight.id, active);
-		this.orphaned.delete(highlight.id);
-		this.pendingHighlights.delete(highlight.id);
-
-		this.emitEvent({
-			type: "anchored",
-			highlightId: highlight.id,
-			method: result.method,
+	private observeRoot(root: Node): void {
+		if (!this.observer || this.observedRoots.has(root)) return;
+		this.observedRoots.add(root);
+		this.observer.observe(root, {
+			childList: true,
+			characterData: true,
+			subtree: true,
 		});
 	}
 
-	/**
-	 * Record a highlight as orphaned so later sweeps retry it.
-	 */
-	private markOrphaned(highlight: Highlight): void {
-		this.orphaned.add(highlight.id);
-		this.pendingHighlights.set(highlight.id, highlight);
-		this.emitEvent({ type: "orphaned", highlightId: highlight.id });
-	}
+	private onMutation(records: MutationRecord[]): void {
+		if (this.highlights.size === 0) return;
+		const relevant = records.some(({ type, addedNodes, removedNodes }) => {
+			if (type === "characterData") return true;
+			return [...addedNodes, ...removedNodes].some((node) => !isIgnored(node));
+		});
+		if (!relevant) return;
 
-	/**
-	 * Demote highlights whose `<mark>` elements have left the document.
-	 *
-	 * A framework that re-renders a subtree after we anchored into it discards
-	 * our elements silently: the highlight is invisible on screen yet still
-	 * recorded as live, so nothing would ever retry it and it stays lost for
-	 * the rest of the page view. Putting it back in the orphan set hands it to
-	 * the re-anchor sweep, which restores it against the new markup.
-	 */
-	private dropDetached(): void {
-		const detached: ActiveHighlight[] = [];
-		for (const active of this.highlights.values()) {
-			if (isDetached(active)) {
-				detached.push(active);
-			}
-		}
+		this.scheduleSettle();
 
-		for (const active of detached) {
-			// Unwraps whichever marks survive; ones already discarded with the old
-			// subtree have no parent left to restore and are skipped.
-			active.cleanup();
-			this.highlights.delete(active.highlight.id);
-			this.markOrphaned(active.highlight);
+		// This runs before the browser paints, so repairing a highlight whose
+		// text was just re-rendered means the reader never sees it flicker.
+		const torn = [...this.placed.values()].some(({ parts }) =>
+			parts.some(
+				(range) => range.collapsed || !range.startContainer.isConnected
+			)
+		);
+		// Only the share of the main thread limits this, not the usual gap: a
+		// list can re-render several times in a row.
+		const affordable =
+			this.lastSweepCost <= SYNC_SWEEP_BUDGET_MS &&
+			performance.now() - this.lastSweepAt >=
+				this.lastSweepCost * SWEEP_COST_MULTIPLE;
+		if (torn && affordable) {
+			this.sweep();
+		} else {
+			this.scheduleSweep();
 		}
 	}
 
-	/**
-	 * Try to re-anchor orphaned highlights against a snapshot of the DOM.
-	 *
-	 * Every orphan searches the same `textIndex`. Letting each call build its
-	 * own would extract and normalize the entire document once per orphan, and
-	 * on a page that mutates continuously — ads, lazy images, infinite scroll —
-	 * that work lands on the main thread faster than the debounce can settle.
-	 */
-	private reanchorOrphaned(textIndex: TextIndex): void {
-		const orphanedIds = Array.from(this.orphaned);
+	private sweepGap(): number {
+		const gap = Math.max(
+			MIN_SWEEP_GAP_MS,
+			this.lastSweepCost * SWEEP_COST_MULTIPLE
+		);
+		return Math.min(MAX_SWEEP_GAP_MS, gap);
+	}
 
-		for (const id of orphanedIds) {
-			const highlight = this.pendingHighlights.get(id);
-			if (!highlight) {
-				this.orphaned.delete(id);
-				continue;
-			}
+	/** Throttled, not debounced: a page that never stops changing still heals. */
+	private scheduleSweep(): void {
+		if (this.sweepTimer !== null) return;
+		const elapsed = performance.now() - this.lastSweepAt;
+		this.sweepTimer = setTimeout(
+			() => {
+				this.sweepTimer = null;
+				this.sweep();
+			},
+			Math.max(16, this.sweepGap() - elapsed)
+		);
+	}
 
-			// Try to anchor again. install() clears the orphan bookkeeping, so a
-			// successful retry costs exactly one anchoring pass.
-			const result = anchor(highlight.selector, {
-				root: this.root,
-				textIndex,
-			});
-			if (result) {
-				this.install(highlight, result);
-			}
-		}
+	private scheduleSettle(): void {
+		const now = performance.now();
+		this.unsettledSince ??= now;
+		if (this.settleTimer !== null) clearTimeout(this.settleTimer);
+		const remaining = this.unsettledSince + MAX_SETTLE_WAIT_MS - now;
+		this.settleTimer = setTimeout(
+			() => {
+				this.settleTimer = null;
+				this.unsettledSince = null;
+				const first = !this.settled;
+				this.settled = true;
+				const changed = this.sweep({ approximate: true });
+				// Unplaced highlights only become reportable now.
+				if (first && !changed) this.onChange?.();
+			},
+			Math.max(0, Math.min(this.settleMs, remaining))
+		);
+	}
+
+	private isIntact({ highlight, parts }: PlacedHighlight): boolean {
+		return (
+			parts.every(
+				(range) =>
+					!range.collapsed &&
+					range.startContainer.isConnected &&
+					range.endContainer.isConnected
+			) && foldText(parts.join("")) === this.placedText.get(highlight.id)
+		);
 	}
 
 	/**
-	 * Emit an event to the callback.
+	 * Bring every highlight in line with the page.
+	 * @returns whether any highlight was placed, moved or lost
 	 */
-	private emitEvent(event: HighlightEvent): void {
-		this.onEvent?.(event);
+	private sweep(
+		options: { approximate?: boolean; force?: boolean } = {}
+	): boolean {
+		const startedAt = performance.now();
+		let changed = false;
+
+		for (const placed of this.placed.values()) {
+			if (this.isIntact(placed)) continue;
+			this.unplace(placed.highlight.id);
+			changed = true;
+		}
+
+		const wanted = this.getAll().filter(
+			({ id }) => (this.placed.get(id)?.confidence ?? 0) < CONFIDENT
+		);
+		if (wanted.length > 0) {
+			const index = new TextIndex(this.root());
+			for (const root of index.shadowRoots) this.observeRoot(root);
+
+			const textChanged = index.raw !== this.lastText;
+			this.lastText = index.raw;
+			if (textChanged || changed || options.force || options.approximate) {
+				for (const highlight of wanted) {
+					if (this.tryPlace(highlight, index, options.approximate ?? false)) {
+						changed = true;
+					}
+				}
+			}
+		}
+
+		this.lastSweepAt = performance.now();
+		this.lastSweepCost = this.lastSweepAt - startedAt;
+		if (changed) this.onChange?.();
+		return changed;
+	}
+
+	private tryPlace(
+		highlight: Highlight,
+		index: TextIndex,
+		approximate: boolean
+	): boolean {
+		const { id } = highlight;
+		const current = this.placed.get(id);
+
+		let match = anchor(highlight.selector, index, { strict: true });
+		const tries = this.approximateTries.get(id) ?? 0;
+		if (!(match || current) && approximate && tries < MAX_APPROXIMATE_TRIES) {
+			this.approximateTries.set(id, tries + 1);
+			match = anchor(highlight.selector, index);
+		}
+		if (!match || (current && match.confidence <= current.confidence)) {
+			return false;
+		}
+
+		this.unplace(id);
+		this.place({ highlight, ...match }, foldText(match.parts.join("")));
+		return true;
+	}
+
+	private place(placed: PlacedHighlight, text: string): void {
+		const { id, style } = placed.highlight;
+		this.placed.set(id, placed);
+		this.placedText.set(id, text);
+		this.painter.add(style, placed.parts);
+		for (const [emphasis, emphasized] of this.emphasis) {
+			if (emphasized === id) this.painter.add(emphasis, placed.parts);
+		}
+		const root = placed.range.startContainer.getRootNode();
+		if (root instanceof ShadowRoot) this.onShadowRoot?.(root);
+	}
+
+	private unplace(id: string): void {
+		const placed = this.placed.get(id);
+		if (!placed) return;
+		this.painter.delete(placed.highlight.style, placed.parts);
+		for (const [emphasis, emphasized] of this.emphasis) {
+			if (emphasized === id) this.painter.delete(emphasis, placed.parts);
+		}
+		this.placed.delete(id);
+		this.placedText.delete(id);
 	}
 }

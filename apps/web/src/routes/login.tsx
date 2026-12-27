@@ -1,17 +1,13 @@
+import type { ReactNode } from "react";
+
 import { api } from "@convex/_generated/api";
 import { useForm } from "@tanstack/react-form";
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { useQuery } from "convex/react";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { useConvexAuth, useQuery } from "convex/react";
+import { KeyRound, Mail } from "lucide-react";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { toast } from "sonner";
 import z from "zod";
-
-// Only allow relative, same-origin paths for returnTo to avoid open redirects.
-function sanitizeReturnTo(raw: string | null): string | null {
-	if (!raw) return null;
-	if (!raw.startsWith("/") || raw.startsWith("//")) return null;
-	return raw;
-}
 
 import Loader from "@/components/loader";
 import { Logo } from "@/components/logo";
@@ -19,15 +15,13 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { authClient } from "@/lib/auth-client";
-import { hasCompletedWelcome } from "@/lib/onboarding";
+import { nextOnboardingStep } from "@/lib/onboarding";
+import { sanitizeReturnTo } from "@/lib/return-to";
+import { signInErrorMessage } from "@/lib/sign-in-errors";
+import { isReturningFromSignIn } from "@/lib/sign-in-return";
 
-// Dev impersonation panel — two static guards, either enough on its own to
-// tree-shake the panel module out of the prod bundle:
-//   1. VITE_DEV_IMPERSONATION must be "true" (set only in dev .env)
-//   2. Vite must NOT be in production mode
-// Both halves become compile-time constants; when either is false Rollup
-// evaluates the ternary to null and drops the dynamic import, which in turn
-// makes dev-impersonation-panel.tsx unreferenced across modules.
+// Either static guard is enough on its own to drop the dev impersonation
+// panel from a production bundle.
 const DevImpersonationPanel =
 	import.meta.env.VITE_DEV_IMPERSONATION === "true" && !import.meta.env.PROD
 		? lazy(() =>
@@ -37,283 +31,314 @@ const DevImpersonationPanel =
 			)
 		: null;
 
+/** How long to wait for a returning sign-in to turn into a session. */
+const SIGN_IN_TIMEOUT_MS = 10_000;
+
+interface LoginSearch {
+	returnTo?: string;
+	error?: string;
+}
+
 export const Route = createFileRoute("/login")({
-	component: RouteComponent,
+	component: LoginPage,
+	validateSearch: (search: Record<string, unknown>): LoginSearch => ({
+		returnTo: typeof search.returnTo === "string" ? search.returnTo : undefined,
+		error: typeof search.error === "string" ? search.error : undefined,
+	}),
+	head: () => ({ meta: [{ title: "Sign in · Gloss" }] }),
 });
 
-function RouteComponent() {
+function LoginPage() {
 	const navigate = useNavigate({ from: "/login" });
+	const search = Route.useSearch();
+	const returnTo = sanitizeReturnTo(search.returnTo, window.location.origin);
+	const { isAuthenticated, isLoading } = useConvexAuth();
+	const profile = useQuery(api.users.getMe, isAuthenticated ? {} : "skip");
+	const [isFinishing, setIsFinishing] = useState(
+		isReturningFromSignIn && !search.error
+	);
 
-	// Get error from URL search params (optional, for OAuth error callbacks)
-	const urlParams = new URLSearchParams(window.location.search);
-	const error = urlParams.get("error");
-	const returnTo = sanitizeReturnTo(urlParams.get("returnTo"));
-	const { data: session, isPending } = authClient.useSession();
-	// Which sign-in methods this deployment is provisioned for. A provider
-	// without credentials is not registered server-side and answers
-	// `/sign-in/social` with 404, so offering its button would hand the user
-	// a dead end on their very first action. `undefined` while the query is
-	// in flight; treat that as "not yet known" and withhold the buttons.
-	const authCapabilities = useQuery(api.auth.getAuthCapabilities);
-	const profile = useQuery(api.users.getMe);
-	const [magicLinkSent, setMagicLinkSent] = useState(false);
-	const [socialLoading, setSocialLoading] = useState<string | null>(null);
-	const [passkeyLoading, setPasskeyLoading] = useState(false);
-
-	// Where a signed-in visitor belongs. Someone arriving here for the first
-	// time has no username and has not seen the welcome step, which is what
-	// offers the Curius import and the extension install — landing them on an
-	// empty dashboard instead skips the whole migration path. Returning users
-	// go straight to their dashboard.
 	useEffect(() => {
-		if (!session?.user) return;
+		if (!isFinishing) return;
+		const timer = setTimeout(() => setIsFinishing(false), SIGN_IN_TIMEOUT_MS);
+		return () => clearTimeout(timer);
+	}, [isFinishing]);
 
+	// Every way of signing in ends here, so this is the one place that decides
+	// where someone goes next. `undefined` means the profile is still loading.
+	useEffect(() => {
+		if (!isAuthenticated || profile === undefined) return;
+		if (!profile?.username) {
+			// Everything else assumes a username, so that comes first.
+			void navigate({
+				to: "/u/setup",
+				search: { returnTo: returnTo ?? undefined },
+				replace: true,
+			});
+			return;
+		}
 		if (returnTo) {
 			window.location.replace(returnTo);
 			return;
 		}
+		void navigate({ to: nextOnboardingStep(profile), replace: true });
+	}, [isAuthenticated, profile, navigate, returnTo]);
 
-		// `undefined` while the profile query is in flight; routing on it would
-		// send a returning user through setup.
-		if (profile === undefined) return;
-
-		if (!profile?.username) {
-			navigate({ to: "/u/setup" });
-			return;
-		}
-		if (!hasCompletedWelcome()) {
-			navigate({ to: "/welcome" });
-			return;
-		}
-		navigate({ to: "/" });
-	}, [session, profile, navigate, returnTo]);
-
-	// Show error toast from OAuth callback
-	useEffect(() => {
-		if (error) {
-			const errorMessages: Record<string, string> = {
-				auth_failed: "Authentication failed. Please try again.",
-				access_denied: "Access was denied. Please try again.",
-				magic_link_failed: "Magic link expired or invalid. Please try again.",
-				magic_link_expired: "Magic link has expired. Please request a new one.",
-			};
-			toast.error(errorMessages[error] ?? "Something went wrong.");
-		}
-	}, [error]);
-
-	if (isPending) {
+	if (isLoading || isAuthenticated || isFinishing) {
 		return (
-			<div className="flex min-h-[calc(100vh-4rem)] items-center justify-center">
-				<Loader />
-			</div>
+			<main className="flex min-h-svh flex-col items-center justify-center">
+				<Loader className="size-5 text-muted-foreground" inline />
+				<output className="sr-only">Signing you in</output>
+			</main>
 		);
 	}
 
-	const callbackURL = `${window.location.origin}${returnTo ?? "/"}`;
-	const errorCallbackURL = returnTo
-		? `${window.location.origin}/login?error=auth_failed&returnTo=${encodeURIComponent(returnTo)}`
-		: `${window.location.origin}/login?error=auth_failed`;
+	return <SignIn error={search.error} returnTo={returnTo} />;
+}
 
-	const handleSocialLogin = async (provider: "google" | "apple") => {
-		setSocialLoading(provider);
+function SignIn({
+	error,
+	returnTo,
+}: {
+	error?: string;
+	returnTo: string | null;
+}) {
+	// Which methods this deployment has credentials for. Undefined while
+	// loading, during which no provider button is offered.
+	const capabilities = useQuery(api.auth.getAuthCapabilities);
+	const [sentTo, setSentTo] = useState<string | null>(null);
+	const [busy, setBusy] = useState<"google" | "apple" | "passkey" | null>(null);
+
+	// Success, failure and cancellation all come back to this page. Better-Auth
+	// appends its own `error` code.
+	const callback = new URL("/login", window.location.origin);
+	if (returnTo) callback.searchParams.set("returnTo", returnTo);
+	const callbackURL = callback.toString();
+
+	useEffect(() => {
+		// Returning with the browser's back button restores this page as it was
+		// left, spinner included.
+		const onPageShow = (event: PageTransitionEvent) => {
+			if (event.persisted) setBusy(null);
+		};
+		window.addEventListener("pageshow", onPageShow);
+		return () => window.removeEventListener("pageshow", onPageShow);
+	}, []);
+
+	async function signInWith(provider: "google" | "apple") {
+		setBusy(provider);
 		try {
-			await authClient.signIn.social({
+			const result = await authClient.signIn.social({
 				provider,
 				callbackURL,
-				errorCallbackURL,
+				errorCallbackURL: callbackURL,
 			});
+			// On success the browser is already navigating to the provider.
+			if (!result.error) return;
 		} catch {
-			toast.error("Failed to connect. Please try again.");
-			setSocialLoading(null);
+			// Reported below.
 		}
-	};
+		toast.error("Couldn't reach the sign-in service. Please try again.");
+		setBusy(null);
+	}
 
-	const handlePasskeyLogin = async () => {
-		setPasskeyLoading(true);
+	async function signInWithPasskey() {
+		setBusy("passkey");
 		try {
 			const result = await authClient.signIn.passkey();
-			if (result?.error) {
-				const err = result.error as {
-					message?: string;
-					code?: string;
-					statusText?: string;
-				};
-				toast.error(
-					err.message ??
-						err.code ??
-						err.statusText ??
-						"Passkey authentication failed."
-				);
-			} else if (returnTo) {
-				window.location.replace(returnTo);
-			} else {
-				navigate({ to: "/" });
+			const code = (result?.error as { code?: string } | null | undefined)
+				?.code;
+			// Dismissing the browser's prompt is not an error worth reporting.
+			if (result?.error && code !== "AUTH_CANCELLED") {
+				toast.error("That passkey didn't work. Try an email link instead.");
 			}
 		} catch {
-			toast.error("Passkey authentication failed. Please try again.");
+			toast.error("That passkey didn't work. Try an email link instead.");
 		} finally {
-			setPasskeyLoading(false);
+			setBusy(null);
 		}
-	};
+	}
 
-	if (magicLinkSent) {
+	if (sentTo) {
 		return (
-			<div className="flex min-h-[calc(100vh-4rem)] flex-col items-center justify-center px-6 py-16">
-				<div className="relative w-full max-w-sm text-center">
-					<div className="mb-6 flex justify-center">
-						<div className="flex size-16 items-center justify-center rounded-full bg-muted">
-							<MailIcon className="size-8 text-muted-foreground" />
-						</div>
+			<Frame>
+				<div className="text-center">
+					<div className="mx-auto mb-6 flex size-14 items-center justify-center rounded-full bg-muted">
+						<Mail aria-hidden="true" className="size-6 text-muted-foreground" />
 					</div>
 					<h1 className="text-lg font-medium tracking-tight text-foreground">
 						Check your email
 					</h1>
 					<p className="mt-2 text-sm leading-relaxed text-muted-foreground">
-						We sent you a magic link to sign in. The link expires in 10 minutes.
+						We sent a sign-in link to{" "}
+						<span className="break-all text-foreground">{sentTo}</span>. Open it
+						in this browser within 10 minutes.
 					</p>
 					<button
 						className="mt-6 text-sm text-muted-foreground underline underline-offset-4 transition-colors hover:text-foreground"
-						onClick={() => setMagicLinkSent(false)}
+						onClick={() => setSentTo(null)}
 						type="button"
 					>
-						Use a different method
+						Use another address or method
 					</button>
 				</div>
-			</div>
+			</Frame>
 		);
 	}
 
 	return (
-		<div className="flex min-h-[calc(100vh-4rem)] flex-col items-center justify-center px-6 py-16">
-			{/* Subtle warm glow behind the form */}
-			<div
-				aria-hidden="true"
-				className="pointer-events-none absolute top-1/3 h-72 w-72 rounded-full bg-amber-100/30 blur-3xl dark:bg-amber-500/5"
-			/>
-
-			<div className="relative w-full max-w-sm">
-				{/* Header */}
-				<div className="mb-10 flex flex-col items-center">
+		<Frame>
+			<div className="mb-8 flex flex-col items-center text-center">
+				<Link aria-label="Gloss home" to="/">
 					<Logo className="mb-4 h-10 w-auto text-foreground" />
-					<p className="text-sm leading-relaxed text-muted-foreground">
-						Capture what resonates
-					</p>
-				</div>
-
-				{/* Social Login Buttons — only those the backend can serve */}
-				{(authCapabilities?.google || authCapabilities?.apple) && (
-					<div className="space-y-3">
-						{authCapabilities.google && (
-							<Button
-								className="h-10 w-full gap-3 rounded-lg text-sm font-normal"
-								disabled={socialLoading !== null}
-								onClick={() => handleSocialLogin("google")}
-								type="button"
-								variant="outline"
-							>
-								{socialLoading === "google" ? (
-									<Loader className="size-4" inline />
-								) : (
-									<GoogleIcon className="size-4" />
-								)}
-								Continue with Google
-							</Button>
-						)}
-						{authCapabilities.apple && (
-							<Button
-								className="h-10 w-full gap-3 rounded-lg text-sm font-normal"
-								disabled={socialLoading !== null}
-								onClick={() => handleSocialLogin("apple")}
-								type="button"
-								variant="outline"
-							>
-								{socialLoading === "apple" ? (
-									<Loader className="size-4" inline />
-								) : (
-									<AppleIcon className="size-4" />
-								)}
-								Continue with Apple
-							</Button>
-						)}
-					</div>
-				)}
-
-				{/* Divider — only meaningful when something sits above it */}
-				{(authCapabilities?.google || authCapabilities?.apple) && (
-					<div className="relative my-8">
-						<div className="absolute inset-0 flex items-center">
-							<span className="w-full border-t border-border" />
-						</div>
-						<div className="relative flex justify-center text-xs">
-							<span className="bg-background px-3 text-muted-foreground">
-								or
-							</span>
-						</div>
-					</div>
-				)}
-
-				{/* Magic Link Form */}
-				{authCapabilities?.magicLink && (
-					<MagicLinkForm
-						callbackURL={callbackURL}
-						onSuccess={() => setMagicLinkSent(true)}
-					/>
-				)}
-
-				{/* Passkey Login */}
-				<div className="mt-6 border-t border-border pt-6">
-					<Button
-						className="h-10 w-full gap-3 rounded-lg text-sm font-normal"
-						disabled={passkeyLoading}
-						onClick={handlePasskeyLogin}
-						type="button"
-						variant="ghost"
-					>
-						{passkeyLoading ? (
-							<Loader className="size-4" inline />
-						) : (
-							<KeyIcon className="size-4" />
-						)}
-						Sign in with passkey
-					</Button>
-				</div>
-
-				{/* Dev impersonation panel — compile-time stripped in prod builds */}
-				{DevImpersonationPanel && (
-					<Suspense fallback={null}>
-						<DevImpersonationPanel />
-					</Suspense>
-				)}
+				</Link>
+				<h1 className="text-sm leading-relaxed text-muted-foreground">
+					Sign in, or create an account
+				</h1>
 			</div>
-		</div>
+
+			{error && (
+				<p
+					className="mb-6 rounded-lg border border-border bg-muted/40 px-4 py-3 text-sm text-foreground"
+					role="alert"
+				>
+					{signInErrorMessage(error)}
+				</p>
+			)}
+
+			{(capabilities?.google || capabilities?.apple) && (
+				<>
+					<div className="space-y-3">
+						{capabilities.google && (
+							<ProviderButton
+								icon={<GoogleIcon className="size-4" />}
+								isBusy={busy === "google"}
+								isDisabled={busy !== null}
+								label="Continue with Google"
+								onClick={() => void signInWith("google")}
+							/>
+						)}
+						{capabilities.apple && (
+							<ProviderButton
+								icon={<AppleIcon className="size-4" />}
+								isBusy={busy === "apple"}
+								isDisabled={busy !== null}
+								label="Continue with Apple"
+								onClick={() => void signInWith("apple")}
+							/>
+						)}
+					</div>
+					<div className="my-6 flex items-center gap-3 text-xs text-muted-foreground">
+						<span className="h-px flex-1 bg-border" />
+						or
+						<span className="h-px flex-1 bg-border" />
+					</div>
+				</>
+			)}
+
+			{capabilities?.magicLink && (
+				<MagicLinkForm callbackURL={callbackURL} onSent={setSentTo} />
+			)}
+
+			<Button
+				className="mt-3 h-10 w-full gap-2 rounded-lg text-sm font-normal"
+				disabled={busy !== null}
+				onClick={() => void signInWithPasskey()}
+				variant="ghost"
+			>
+				{busy === "passkey" ? (
+					<Loader className="size-4" inline />
+				) : (
+					<KeyRound />
+				)}
+				Use a passkey
+			</Button>
+
+			<p className="mt-8 text-center text-xs leading-relaxed text-muted-foreground">
+				By continuing you agree to the{" "}
+				<Link className="underline underline-offset-2" to="/terms">
+					Terms
+				</Link>{" "}
+				and{" "}
+				<Link className="underline underline-offset-2" to="/privacy">
+					Privacy Policy
+				</Link>
+				.
+			</p>
+
+			{DevImpersonationPanel && (
+				<Suspense fallback={null}>
+					<DevImpersonationPanel />
+				</Suspense>
+			)}
+		</Frame>
+	);
+}
+
+function Frame({ children }: { children: ReactNode }) {
+	return (
+		<main className="flex min-h-svh flex-col items-center justify-center px-6 py-16">
+			<div className="w-full max-w-sm">{children}</div>
+		</main>
+	);
+}
+
+function ProviderButton({
+	label,
+	icon,
+	isBusy,
+	isDisabled,
+	onClick,
+}: {
+	label: string;
+	icon: ReactNode;
+	isBusy: boolean;
+	isDisabled: boolean;
+	onClick: () => void;
+}) {
+	return (
+		<Button
+			className="h-10 w-full gap-3 rounded-lg text-sm font-medium"
+			disabled={isDisabled}
+			onClick={onClick}
+			variant="outline"
+		>
+			{isBusy ? <Loader className="size-4" inline /> : icon}
+			{label}
+		</Button>
 	);
 }
 
 function MagicLinkForm({
 	callbackURL,
-	onSuccess,
+	onSent,
 }: {
 	callbackURL: string;
-	onSuccess: () => void;
+	onSent: (email: string) => void;
 }) {
 	const form = useForm({
 		defaultValues: {
 			email: "",
 		},
 		onSubmit: async ({ value }) => {
+			const email = value.email.trim();
 			const result = await authClient.signIn.magicLink({
-				email: value.email,
+				email,
 				callbackURL,
+				errorCallbackURL: callbackURL,
 			});
 			if (result?.error) {
-				toast.error(result.error.message ?? "Failed to send magic link.");
-			} else {
-				onSuccess();
+				toast.error(
+					result.error.message ??
+						"We couldn't send that email. Wait a minute and try again."
+				);
+				return;
 			}
+			onSent(email);
 		},
 		validators: {
 			onSubmit: z.object({
-				email: z.string().email("Please enter a valid email"),
+				email: z.email("Enter a valid email address"),
 			}),
 		},
 	});
@@ -365,7 +390,7 @@ function MagicLinkForm({
 						disabled={!state.canSubmit || state.isSubmitting}
 						type="submit"
 					>
-						{state.isSubmitting ? "Sending..." : "Send magic link"}
+						{state.isSubmitting ? "Sending" : "Email me a sign-in link"}
 					</Button>
 				)}
 			</form.Subscribe>
@@ -404,43 +429,6 @@ function AppleIcon({ className }: { className?: string }) {
 		<svg className={className} fill="currentColor" viewBox="0 0 24 24">
 			<title>Apple</title>
 			<path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M13 3.5c.73-.83 1.94-1.46 2.94-1.5.13 1.17-.34 2.35-1.04 3.19-.69.85-1.83 1.51-2.95 1.42-.15-1.15.41-2.35 1.05-3.11z" />
-		</svg>
-	);
-}
-
-function MailIcon({ className }: { className?: string }) {
-	return (
-		<svg
-			className={className}
-			fill="none"
-			stroke="currentColor"
-			strokeLinecap="round"
-			strokeLinejoin="round"
-			strokeWidth="2"
-			viewBox="0 0 24 24"
-		>
-			<title>Email</title>
-			<rect height="16" rx="2" width="20" x="2" y="4" />
-			<path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" />
-		</svg>
-	);
-}
-
-function KeyIcon({ className }: { className?: string }) {
-	return (
-		<svg
-			className={className}
-			fill="none"
-			stroke="currentColor"
-			strokeLinecap="round"
-			strokeLinejoin="round"
-			strokeWidth="2"
-			viewBox="0 0 24 24"
-		>
-			<title>Passkey</title>
-			<circle cx="7.5" cy="15.5" r="5.5" />
-			<path d="m21 2-9.6 9.6" />
-			<path d="m15.5 7.5 3 3L22 7l-3-3" />
 		</svg>
 	);
 }

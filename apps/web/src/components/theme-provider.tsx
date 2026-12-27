@@ -1,55 +1,120 @@
 import { api } from "@convex/_generated/api";
-import { Authenticated, useMutation, useQuery } from "convex/react";
-import { ThemeProvider as NextThemesProvider, useTheme } from "next-themes";
-import { useCallback, useEffect, useRef, type ComponentProps } from "react";
+import { useMutation, useQuery } from "convex/react";
+import { useCallback, useEffect, useSyncExternalStore } from "react";
+import { toast } from "sonner";
 
-export function ThemeProvider({
-	children,
-	...props
-}: ComponentProps<typeof NextThemesProvider>) {
-	return (
-		<NextThemesProvider {...props}>
-			<Authenticated>
-				<ThemeSync />
-			</Authenticated>
-			{children}
-		</NextThemesProvider>
-	);
+import { errorMessage } from "@/lib/errors";
+
+export type ThemeChoice = "light" | "dark" | "system";
+
+/** Also read by the pre-paint script in `index.html`. */
+const STORAGE_KEY = "vite-ui-theme";
+const DARK_QUERY = "(prefers-color-scheme: dark)";
+
+const listeners = new Set<() => void>();
+
+function readStoredTheme(): ThemeChoice {
+	try {
+		const stored = localStorage.getItem(STORAGE_KEY);
+		if (stored === "light" || stored === "dark") return stored;
+	} catch {
+		// Storage can be blocked; the system preference still applies.
+	}
+	return "system";
 }
 
-function ThemeSync() {
-	const settings = useQuery(api.users.getSettings);
-	const { setTheme, theme } = useTheme();
+let currentTheme = readStoredTheme();
 
+function resolveTheme(theme: ThemeChoice): "light" | "dark" {
+	if (theme !== "system") return theme;
+	return window.matchMedia(DARK_QUERY).matches ? "dark" : "light";
+}
+
+function applyTheme() {
+	const resolved = resolveTheme(currentTheme);
+	const root = document.documentElement;
+	root.classList.toggle("dark", resolved === "dark");
+	root.style.colorScheme = resolved;
+}
+
+function notify() {
+	applyTheme();
+	for (const listener of listeners) listener();
+}
+
+function setTheme(next: ThemeChoice) {
+	if (next === currentTheme) return;
+	currentTheme = next;
+	try {
+		localStorage.setItem(STORAGE_KEY, next);
+	} catch {
+		// The choice still holds for this page view.
+	}
+	notify();
+}
+
+// The theme belongs to the document rather than to a React tree, so it is
+// applied as this module loads, before the first render.
+applyTheme();
+window.matchMedia(DARK_QUERY).addEventListener("change", notify);
+window.addEventListener("storage", (event) => {
+	if (event.key !== STORAGE_KEY) return;
+	currentTheme = readStoredTheme();
+	notify();
+});
+
+function subscribe(listener: () => void) {
+	listeners.add(listener);
+	return () => {
+		listeners.delete(listener);
+	};
+}
+
+export function useTheme() {
+	const theme = useSyncExternalStore(subscribe, () => currentTheme);
+	const resolvedTheme = useSyncExternalStore(subscribe, () =>
+		resolveTheme(currentTheme)
+	);
+	return { theme, resolvedTheme };
+}
+
+/** Adopts the account's saved theme. Render only while signed in. */
+export function ThemeSync() {
+	const preference = useQuery(api.users.getSettings)?.themePreference;
+
+	// Keyed on the server value alone: reacting to local changes as well would
+	// undo a fresh choice before its mutation lands.
 	useEffect(() => {
-		if (!settings) return;
-		if (settings.themePreference !== theme) {
-			setTheme(settings.themePreference);
-		}
-	}, [settings, setTheme, theme]);
+		if (preference) setTheme(preference);
+	}, [preference]);
 
 	return null;
 }
 
-type ThemeChoice = "light" | "dark" | "system";
-
 export function useSyncedTheme() {
-	const settings = useQuery(api.users.getSettings);
-	const { theme, setTheme } = useTheme();
-	const updateSettings = useMutation(api.users.updateSettings);
-	const lastPushedRef = useRef<ThemeChoice | null>(null);
+	const { theme } = useTheme();
+	const updateSettings = useMutation(
+		api.users.updateSettings
+	).withOptimisticUpdate((store, args) => {
+		const settings = store.getQuery(api.users.getSettings, {});
+		if (!settings || !args.themePreference) return;
+		store.setQuery(
+			api.users.getSettings,
+			{},
+			{ ...settings, themePreference: args.themePreference }
+		);
+	});
 
 	const setSyncedTheme = useCallback(
-		(next: ThemeChoice) => {
+		async (next: ThemeChoice) => {
 			setTheme(next);
-			if (settings && lastPushedRef.current !== next) {
-				lastPushedRef.current = next;
-				updateSettings({ themePreference: next }).catch((err) => {
-					console.error("[Gloss] Failed to persist theme:", err);
-				});
+			try {
+				await updateSettings({ themePreference: next });
+			} catch (error) {
+				toast.error(errorMessage(error, "Couldn't save your theme."));
 			}
 		},
-		[setTheme, settings, updateSettings]
+		[updateSettings]
 	);
 
 	return { theme, setTheme: setSyncedTheme };

@@ -4,14 +4,13 @@
  * advancing a faked wall clock.
  *
  * We don't import `webextension-polyfill` in tests — the surface we actually
- * use is `browser.storage.sync.{get,set,remove}` and
- * `browser.storage.local.{get,set,remove}`, which are trivial to mock with
- * real fidelity (storage returns objects keyed by the requested key, throws
- * nothing on missing keys).
+ * use is `get`, `set` and `remove` on the storage areas, which are trivial to
+ * mock with real fidelity (storage returns objects keyed by the requested key,
+ * throws nothing on missing keys).
  */
 
 type StorageArea = {
-	get: (keys: string | string[]) => Promise<Record<string, unknown>>;
+	get: (keys: string | string[] | null) => Promise<Record<string, unknown>>;
 	set: (items: Record<string, unknown>) => Promise<void>;
 	remove: (keys: string | string[]) => Promise<void>;
 	clear: () => Promise<void>;
@@ -23,7 +22,8 @@ function makeStorageArea(): StorageArea {
 	return {
 		_data: data,
 		get: async (keys) => {
-			const keyList = typeof keys === "string" ? [keys] : keys;
+			const keyList =
+				typeof keys === "string" ? [keys] : (keys ?? [...data.keys()]);
 			const result: Record<string, unknown> = {};
 			for (const k of keyList) {
 				if (data.has(k)) result[k] = data.get(k);
@@ -46,6 +46,7 @@ function makeStorageArea(): StorageArea {
 export interface ExtensionTestEnv {
 	sync: StorageArea;
 	local: StorageArea;
+	session: StorageArea;
 	reset: () => void;
 }
 
@@ -57,7 +58,8 @@ export interface ExtensionTestEnv {
 export function installBrowserStub(): ExtensionTestEnv {
 	const sync = makeStorageArea();
 	const local = makeStorageArea();
-	const browserStub = { storage: { sync, local } };
+	const session = makeStorageArea();
+	const browserStub = { storage: { sync, local, session } };
 	// WXT and webextension-polyfill both expose the `browser` global; modules
 	// under test assume it exists.
 	(globalThis as unknown as { browser: typeof browserStub }).browser =
@@ -65,9 +67,11 @@ export function installBrowserStub(): ExtensionTestEnv {
 	return {
 		sync,
 		local,
+		session,
 		reset: () => {
 			sync._data.clear();
 			local._data.clear();
+			session._data.clear();
 		},
 	};
 }

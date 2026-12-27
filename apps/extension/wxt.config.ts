@@ -1,6 +1,8 @@
+import { applyReleaseEnv } from "@gloss/config/release-env.mjs";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
-import { mkdirSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import solid from "vite-plugin-solid";
 import { defineConfig, type UserManifest } from "wxt";
@@ -12,18 +14,17 @@ for (const dir of [".dev-chrome-profile", ".dev-firefox-profile"]) {
 
 /**
  * Base64-encoded DER of an RSA public key. Chrome hashes it to derive the
- * extension ID `inklijjmhnlalgejlbidankakioccijc`, which pins the
+ * extension ID `hkbgoegikcjdlbffdclhgeppefbekjpo`, which pins the
  * `chrome-extension://…` origin across profiles, machines, and unpacked
  * reloads. That origin must appear in the Convex deployment's
  * `EXTENSION_ORIGINS` for the Better-Auth cross-domain handshake to survive
  * CORS (see `convex/auth.ts`), so it cannot be allowed to drift.
  *
- * The matching private key is not in this repository — it is required only to
- * re-derive this value or to sign a CRX by hand, and the Chrome Web Store
- * signs uploads with its own key.
+ * The Chrome Web Store assigned this key to the listing, so store, local and
+ * test builds share one ID. The store holds the private key.
  */
 const CHROME_MANIFEST_KEY =
-	"MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAp1sur/8Iu/8agmVz3M+bhk1pT9wqxpiFdYUpaOyq+VZMc4OcGVY4hOFfSFE0e1EFBzqHkvn8bElX2q+9C9glOkn7bSHAfx2EEoUUoR+aCG+8NgdqXo7xHiPWYqAlt2QZycgZCp8IqcrGBV4aVOFNvMb7l+XVDnOFoy0fuLJRXyMEbRwQ4uQNWGesETkqvNyHpSawB/VqIP54h8lijuJ6QX9bJBN2b2Br8II2CVTpUFk+B8rhXzlQrEBfqfDk6mnXmg/xTjAW2R3Rd836KzEMyBhC3XP3EE+gQRMN/kjQ3kZNV0D62wNM4IFMQ9KLf2skZPVLrbQK/ZCx67sDK4v5HQIDAQAB";
+	"MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAw6ETOoscuOaPe1CVUe9R4ky3KK4syVazr/MhtrskHnenG2Uw50qw1fZaZ76YfpaONGKYsdrxjCcSLUA4sy4D8A3uHK4eyxB1X4Rt0KXXhurJiRBlZrYg+9C4gkBQkywJQ6rtrMXZADCvVqwUzfPvnxflAXS9LtEQ4GkA1lvHKFb6kyBd76zDbG0TJe9MYQApyH0jM5hFFxLkjvHTWu7WAnkaVmcPSbodrvJ+U4VUFuJPJn8f7wQgVflJ6W0Y0GP0wJBmeE3J/xCK8tZzBQX8CnLfNE3QTBGtMGBlMSHhwClq5tumEBg8FIM/8G2OvDhgKwuj1v4Qe7KVJOlDH0W6/QIDAQAB";
 
 /**
  * Drops `key` from the Chrome manifest when set to `"true"`. The Chrome Web
@@ -67,11 +68,11 @@ const FIREFOX_ADDON_ID = "gloss@gloss.space";
  * genuinely does:
  *
  * - `personallyIdentifyingInfo` — profile name, avatar and username.
- * - `authenticationInfo` — Mozilla's taxonomy covers registration information
- *   for extensions offering account-based services, which Gloss is,
- *   independently of the Curius token it can store.
- * - `browsingActivity` — the URL of any page a highlight or bookmark is saved
- *   on.
+ * - `authenticationInfo` — the Gloss session, and the Curius login of people
+ *   who choose to connect Curius.
+ * - `browsingActivity` — the address of each page that is saved, highlighted or
+ *   commented on. Other pages are looked up by a short code that many
+ *   addresses share (`utils/page-lookup.ts`), which is still activity.
  * - `websiteContent` — the highlighted text itself.
  *
  * Nothing is listed as optional: `technicalAndInteraction` would mean
@@ -103,57 +104,98 @@ const FIREFOX_MIN_VERSION = "140.0";
  */
 const REQUIRED_ENV = ["VITE_CONVEX_URL", "VITE_CONVEX_SITE_URL"];
 
+/** Top-level paths that play no part in building the extension. */
+const NOT_BUILD_INPUTS = /^(\.|e2e\/|docs\/|apps\/web\/public\/)/;
+
+/**
+ * The files an add-on reviewer needs to rebuild this extension: everything git
+ * knows about, tracked or new, that isn't ignored. `.env.production` is the
+ * one dot-file among them. It holds public endpoint URLs, and without it the
+ * reviewer's build stops at the REQUIRED_ENV check above.
+ */
+function listSources(root: string): string[] {
+	const listed = execFileSync(
+		"git",
+		["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+		{ cwd: root, encoding: "utf8" }
+	);
+	return [...new Set(listed.split("\0"))].filter(
+		(file) =>
+			file !== "" &&
+			(file === ".env.production" || !NOT_BUILD_INPUTS.test(file)) &&
+			!/\.test\.tsx?$/.test(file) &&
+			// Listed until the deletion is committed.
+			existsSync(path.join(root, file))
+	);
+}
+
 // See https://wxt.dev/api/config.html
 export default defineConfig({
 	modules: [],
+	// Lets parallel test runs build into separate directories.
+	outDir: process.env.GLOSS_EXT_OUT_DIR ?? ".output",
 	// Use port 5555 to avoid conflict with API server on port 3000
 	dev: {
 		server: {
 			port: 5555,
 		},
 	},
-	vite: () => ({
-		// Load .env from monorepo root (VITE_CONVEX_URL, VITE_CONVEX_SITE_URL, etc.)
-		envDir: path.resolve(__dirname, "../.."),
-		plugins: [
-			{
-				name: "gloss:require-convex-env",
-				enforce: "pre",
-				// `configResolved` sees exactly the env Vite will inline, after
-				// .env files, `envDir`, and any inline overrides are merged.
-				configResolved(config) {
-					const missing = REQUIRED_ENV.filter((name) => !config.env[name]);
-					if (missing.length > 0) {
-						throw new Error(
-							`Extension build is missing ${missing.join(" and ")}. ` +
-								`Set them in the monorepo root .env (see .env.example) or pass them inline, ` +
-								`e.g. VITE_CONVEX_URL=https://<slug>.convex.cloud VITE_CONVEX_SITE_URL=https://<slug>.convex.site bun run build:ext`
-						);
-					}
+	vite: ({ mode }) => {
+		applyReleaseEnv(mode);
+		return {
+			// Load .env from monorepo root (VITE_CONVEX_URL, VITE_CONVEX_SITE_URL, etc.)
+			envDir: path.resolve(__dirname, "../.."),
+			plugins: [
+				{
+					name: "gloss:require-convex-env",
+					enforce: "pre",
+					// `configResolved` sees exactly the env Vite will inline, after
+					// .env files, `envDir`, and any inline overrides are merged.
+					configResolved(config) {
+						// WXT also resolves a throwaway server config, with no env
+						// files, just to import entrypoint definitions.
+						if (config.command !== "build") return;
+						const missing = REQUIRED_ENV.filter((name) => !config.env[name]);
+						if (missing.length > 0) {
+							throw new Error(
+								`Extension build is missing ${missing.join(" and ")}. ` +
+									`Set them in the monorepo root .env (see .env.example) or pass them inline, ` +
+									`e.g. VITE_CONVEX_URL=https://<slug>.convex.cloud VITE_CONVEX_SITE_URL=https://<slug>.convex.site bun run build:ext`
+							);
+						}
+					},
 				},
-			},
-			tailwindcss(),
-			solid({
-				// Content-UI and popup use Solid
-				include: [/content-ui\/.*\.tsx$/, /entrypoints\/popup\/.*\.tsx$/],
-			}),
-			react({
-				// Newtab uses React (via @gloss/dashboard)
-				include: [/entrypoints\/newtab\/.*\.tsx$/, /components\/.*\.tsx$/],
-			}),
-		],
-	}),
+				tailwindcss(),
+				solid({
+					// Content-UI and popup use Solid
+					include: [/content-ui\/.*\.tsx$/, /entrypoints\/popup\/.*\.tsx$/],
+				}),
+				react({
+					// Newtab uses React (via @gloss/dashboard)
+					include: [/entrypoints\/newtab\/.*\.tsx$/, /components\/.*\.tsx$/],
+				}),
+			],
+		};
+	},
 	manifest: ({ browser }): UserManifest => ({
 		name: "Gloss",
 		description:
 			"Highlight text on any webpage and share with friends. See what your friends are reading and highlighting across the web.",
-		version: "0.1.0",
 		// `activeTab` is deliberately absent: every tab API this extension calls
 		// (`tabs.query`, `get`, `create`, `remove`, `sendMessage`, `onUpdated`)
 		// is already authorised by `<all_urls>`, and nothing injects scripts or
 		// CSS at runtime. Asking for a permission the code never needs is a
 		// common store-review rejection.
-		permissions: ["storage", "offscreen"],
+		// `cookies` hands a Curius login to our server when the user connects
+		// Curius. Chrome grants it at that moment. Firefox would need the click
+		// to happen on an extension page, and grants it without a prompt either
+		// way, so there it is requested up front. `offscreen` is Chrome's alone.
+		...(browser === "firefox"
+			? { permissions: ["storage", "cookies"] }
+			: {
+					permissions: ["storage", "offscreen"],
+					optional_permissions: ["cookies"],
+				}),
 		host_permissions: ["<all_urls>"],
 		chrome_url_overrides: {
 			newtab: "newtab.html",
@@ -180,20 +222,44 @@ export default defineConfig({
 						},
 					} as UserManifest["browser_specific_settings"],
 				}
-			: OMIT_MANIFEST_KEY
-				? {}
-				: { key: CHROME_MANIFEST_KEY }),
+			: {
+					// `getContexts` and the CSS Custom Highlight API need this.
+					minimum_chrome_version: "116",
+					...(OMIT_MANIFEST_KEY ? {} : { key: CHROME_MANIFEST_KEY }),
+				}),
 	}),
 	hooks: {
+		"zip:sources:start": (wxt) => {
+			wxt.config.zip.includeSources = listSources(wxt.config.zip.sourcesRoot);
+			wxt.config.zip.excludeSources = [];
+		},
 		/**
 		 * WXT registers the new tab override from the presence of the `newtab`
 		 * entrypoint, so the declaration cannot be dropped from the manifest
 		 * input; it has to be removed once the manifest exists. The page
 		 * itself still ships and remains reachable as an extension page.
 		 */
-		"build:manifestGenerated": (_wxt, manifest) => {
+		"build:manifestGenerated": (wxt, manifest) => {
 			if (OMIT_NEWTAB) {
 				manifest.chrome_url_overrides = undefined;
+			}
+			// Chrome swaps the icon at runtime instead; see
+			// `background/toolbar-icon.ts`. "light" means light icon artwork.
+			if (manifest.browser_action && wxt.config.browser === "firefox") {
+				manifest.browser_action.theme_icons = [16, 32].map((size) => ({
+					size,
+					light: `icon-dark/${size}.png`,
+					dark: `icon/${size}.png`,
+				}));
+			}
+			// The web bridge has to name every origin the web app runs on, but
+			// a release only ever talks to the public one.
+			if (wxt.config.mode === "production") {
+				for (const script of manifest.content_scripts ?? []) {
+					script.matches = script.matches?.filter(
+						(pattern) => !pattern.includes("localhost")
+					);
+				}
 			}
 		},
 	},
@@ -208,52 +274,11 @@ export default defineConfig({
 		 * `apps/extension`, and carries the root lockfile that pins every
 		 * version the build resolves.
 		 *
-		 * WXT hands this straight to fast-glob as the `cwd`, and fast-glob
-		 * follows symlinks. `devenv shell` leaves `.devenv/profile` pointing
-		 * into the Nix store, so the walk descends the whole closure and never
-		 * terminates. An `excludeSources` entry does not help — it filters
-		 * results after the traversal rather than pruning it — so the sources
-		 * zip has to be produced with `.devenv` moved aside:
-		 *
-		 *   mv .devenv /tmp/devenv-bak && bun run zip:ext:firefox
-		 *   mv /tmp/devenv-bak .devenv
-		 *
-		 * `.devenv` is gitignored and `devenv shell` regenerates it.
+		 * Which files go in is decided by `listSources`, not by a directory
+		 * walk: the walk would follow the `.devenv/profile` symlink into the
+		 * Nix store and never finish.
 		 */
 		sourcesRoot: path.resolve(__dirname, "../.."),
-		/**
-		 * Patterns are relative to `sourcesRoot`, and a match here overrides
-		 * `excludeSources`. These are the root files a reviewer needs before
-		 * `bun install` will even run; the rest of the tree is admitted by the
-		 * default `**\/*` sweep, so listing directories here is unnecessary and
-		 * would defeat the exclusions below.
-		 */
-		includeSources: [
-			"package.json",
-			"bun.lock",
-			"turbo.json",
-			"tsconfig.json",
-			// WXT's defaults drop dot-files, which would take the production
-			// client env with them and leave the reviewer's build failing the
-			// REQUIRED_ENV assertion above. These are public endpoint URLs
-			// present in every shipped bundle, not secrets.
-			".env.production",
-		],
-		/**
-		 * WXT's defaults already drop `node_modules`, tests, and dot-files (so
-		 * `.output`, `.turbo`, `.wxt` and the `.env` files never enter the
-		 * archive). What they miss are the build outputs nested inside sibling
-		 * workspaces, which are regenerated by the reviewer's own build and
-		 * would otherwise pad the upload.
-		 */
-		excludeSources: [
-			"**/node_modules/**",
-			"**/.output/**",
-			"**/dist/**",
-			"**/coverage/**",
-			"**/test-results/**",
-			"**/playwright-report/**",
-		],
 	},
 	// Auto-open browser with extension loaded, navigate to web app
 	webExt: {

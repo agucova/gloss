@@ -1,457 +1,313 @@
-import type { z } from "zod";
+import { z } from "zod";
 
-import type {
-	CuriusClientOptions,
-	CuriusLink,
-	CuriusUser,
-	HighlightPosition,
-	NetworkInfo,
-} from "./types";
-
+import { CuriusError, reasonForStatus } from "./errors";
 import {
-	CuriusAuthError,
-	CuriusError,
-	CuriusNotFoundError,
-	CuriusRateLimitError,
-	CuriusValidationError,
-} from "./errors";
-import {
-	activityResponseSchema,
-	addLinkResponseSchema,
-	allUsersResponseSchema,
-	getFollowingResponseSchema,
-	getLinkByUrlResponseSchema,
-	getNetworkLinksResponseSchema,
-	getUserLinksResponseSchema,
-	getUserResponseSchema,
-	libraryResponseSchema,
+	accountSchema,
+	bookmarkSchema,
+	createdBookmarkSchema,
+	createdHighlightSchema,
+	type CuriusAccount,
+	type CuriusBookmark,
+	type CuriusFollowedUser,
+	type CuriusFriendHighlight,
+	type CuriusSearchEntry,
+	followedUserSchema,
+	followingRecentSchema,
+	highlightSchema,
+	savedPageSchema,
+	searchEntrySchema,
 } from "./schemas";
+import { applySetCookie, type CuriusSession } from "./session";
 
-const CURIUS_BASE_URL = "https://curius.app";
-const DEFAULT_TIMEOUT = 10_000;
+const CURIUS_ORIGIN = "https://curius.app";
+const PAGE_SIZE = 30;
+const READ_ATTEMPTS = 3;
+/** Curius' own client cuts the snippet here. */
+const MAX_SNIPPET = 500;
 
-/**
- * API endpoints for Curius
- */
-const ENDPOINTS = {
-	// User
-	GET_USER: "/api/user",
-	GET_FOLLOWING: "/api/user/following/",
-	GET_ALL_USERS: "/api/users/all",
+export interface CuriusClientOptions {
+	session: CuriusSession;
+	/** Curius replaced the session, or ended it (null). Store what it says. */
+	onSession?: (session: CuriusSession | null) => void | Promise<void>;
+	fetch?: (url: string, init: RequestInit) => Promise<Response>;
+	/** Pause before each request after the first. */
+	paceMs?: number;
+	timeoutMs?: number;
+}
 
-	// Feed + notifications
-	GET_ACTIVITY: "/api/activity",
-	GET_LIBRARY: "/api/library",
+/** Items that parsed, and how many did not. */
+export interface Parsed<T> {
+	items: T[];
+	dropped: number;
+	/** How many entries the server sent, readable or not. */
+	received: number;
+}
 
-	// Links
-	ADD_LINK: "/api/links",
-	GET_USER_LINKS: (userId: string) => `/api/users/${userId}/links`,
-	GET_LINK_BY_URL: "/api/links/url",
-	GET_NETWORK_LINKS: "/api/links/url/network",
-	DELETE_LINK: (id: string) => `/api/links/${id}`,
-	RENAME_LINK: (id: string) => `/api/links/${id}/title`,
+/** Identifies one save. Reused on every attempt so a retry isn't a new save. */
+interface Operation {
+	operationId: string;
+	/** The Curius account id the save belongs to. */
+	ownerId: string;
+}
 
-	// Highlights
-	ADD_HIGHLIGHT: (linkId: string) => `/api/links/${linkId}/highlights`,
-	DELETE_HIGHLIGHT: (linkId: string) => `/api/links/${linkId}/highlights`,
+export interface NewBookmark extends Operation {
+	url: string;
+	title: string;
+	snippet?: string;
+}
 
-	// Topics
-	GET_TOPICS: "/api/user/topics",
-	CLASSIFY_LINK: (linkId: string) => `/api/links/${linkId}/classify`,
-} as const;
-
-/**
- * Type-safe client for the Curius API.
- *
- * All responses are validated with Zod schemas for runtime type safety.
- */
-export class CuriusClient {
-	private readonly token: string;
-	private readonly baseUrl: string;
-	private readonly timeout: number;
-	private cachedUserId: string | undefined;
-
-	constructor(options: CuriusClientOptions) {
-		this.token = options.token;
-		this.baseUrl = options.baseUrl ?? CURIUS_BASE_URL;
-		this.timeout = options.timeout ?? DEFAULT_TIMEOUT;
-	}
-
-	// =========================================================================
-	// Private helpers
-	// =========================================================================
-
-	/**
-	 * Make an authenticated request to the Curius API
-	 */
-	private async request<T>(
-		endpoint: string,
-		options: RequestInit = {},
-		schema?: z.ZodSchema<T>
-	): Promise<T> {
-		const url = `${this.baseUrl}${endpoint}`;
-		const controller = new AbortController();
-		const timeoutId = setTimeout(() => controller.abort(), this.timeout);
-
-		try {
-			const response = await fetch(url, {
-				...options,
-				signal: controller.signal,
-				headers: {
-					Authorization: `Bearer ${this.token}`,
-					"Content-Type": "application/json",
-					...options.headers,
-				},
-			});
-
-			clearTimeout(timeoutId);
-
-			if (!response.ok) {
-				await this.handleErrorResponse(response);
-			}
-
-			const data = await response.json();
-
-			if (schema) {
-				const result = schema.safeParse(data);
-				if (!result.success) {
-					throw new CuriusValidationError(
-						`Invalid response format: ${result.error.message}`
-					);
-				}
-				return result.data;
-			}
-
-			return data as T;
-		} catch (error) {
-			clearTimeout(timeoutId);
-
-			if (error instanceof CuriusError) {
-				throw error;
-			}
-
-			if (error instanceof Error && error.name === "AbortError") {
-				throw new CuriusError("Request timeout", undefined, "TIMEOUT");
-			}
-
-			throw new CuriusError(
-				error instanceof Error ? error.message : "Unknown error"
-			);
-		}
-	}
-
-	/**
-	 * Handle non-OK HTTP responses
-	 */
-	private async handleErrorResponse(response: Response): Promise<never> {
-		const status = response.status;
-
-		if (status === 401) {
-			throw new CuriusAuthError();
-		}
-
-		if (status === 404) {
-			throw new CuriusNotFoundError();
-		}
-
-		if (status === 429) {
-			const retryAfter = response.headers.get("Retry-After");
-			throw new CuriusRateLimitError(
-				"Rate limit exceeded",
-				retryAfter ? Number.parseInt(retryAfter, 10) : undefined
-			);
-		}
-
-		let message = `HTTP ${status}`;
-		try {
-			const errorBody = (await response.json()) as Record<string, unknown>;
-			if (typeof errorBody.error === "string") {
-				message = errorBody.error;
-			} else if (typeof errorBody.message === "string") {
-				message = errorBody.message;
-			}
-		} catch {
-			// Ignore JSON parse errors for error body
-		}
-
-		throw new CuriusError(message, status);
-	}
-
-	// =========================================================================
-	// User endpoints
-	// =========================================================================
-
-	/**
-	 * Get the current authenticated user's profile
-	 */
-	async getUser(): Promise<CuriusUser> {
-		const response = await this.request(
-			ENDPOINTS.GET_USER,
-			{ method: "GET" },
-			getUserResponseSchema
-		);
-		return response.user;
-	}
-
-	/**
-	 * Get list of users the current user is following
-	 */
-	async getFollowing(): Promise<CuriusUser[]> {
-		const response = await this.request(
-			ENDPOINTS.GET_FOLLOWING,
-			{ method: "GET" },
-			getFollowingResponseSchema
-		);
-		return response.following;
-	}
-
-	/**
-	 * `/api/activity` — notifications inbox (events directed at the user:
-	 * new followers, replies to your comments, etc.). **Not** a general
-	 * friend activity feed; use {@link getLibrary} for that.
-	 */
-	async getActivity(): Promise<z.infer<typeof activityResponseSchema>> {
-		return await this.request(
-			ENDPOINTS.GET_ACTIVITY,
-			{ method: "GET" },
-			activityResponseSchema
-		);
-	}
-
-	/**
-	 * `/api/library?page=N` — the actual home-feed: a paginated list of
-	 * links saved by people the authenticated user follows, each with their
-	 * highlights embedded. This is what the dashboard bridge reads to
-	 * surface friend activity for migrated Gloss users.
-	 *
-	 * `page` is zero-indexed; Curius's own UI starts at 0 and bumps as the
-	 * user scrolls. Page size appears to be server-controlled (~27 entries
-	 * in observed responses).
-	 */
-	async getLibrary(
-		options: { page?: number } = {}
-	): Promise<z.infer<typeof libraryResponseSchema>> {
-		const page = options.page ?? 0;
-		return await this.request(
-			`${ENDPOINTS.GET_LIBRARY}?page=${page}`,
-			{ method: "GET" },
-			libraryResponseSchema
-		);
-	}
-
-	/**
-	 * Directory of all Curius users. Primarily useful for bulk-warming
-	 * `curiusUserMappings`; not required for the feed path.
-	 */
-	async getAllUsers(): Promise<
-		z.infer<typeof allUsersResponseSchema>["users"]
-	> {
-		const response = await this.request(
-			ENDPOINTS.GET_ALL_USERS,
-			{ method: "GET" },
-			allUsersResponseSchema
-		);
-		return response.users;
-	}
-
-	// =========================================================================
-	// Link endpoints
-	// =========================================================================
-
-	/**
-	 * Get all links saved by the current user (with highlights).
-	 * Uses /api/users/:id/links which returns {userSaved: [...]}.
-	 */
-	async getUserLinks(): Promise<CuriusLink[]> {
-		if (!this.cachedUserId) {
-			const user = await this.getUser();
-			this.cachedUserId = user.id;
-		}
-		const response = await this.request(
-			ENDPOINTS.GET_USER_LINKS(this.cachedUserId),
-			{ method: "GET" },
-			getUserLinksResponseSchema
-		);
-		return response.userSaved;
-	}
-
-	/**
-	 * Add a new link/bookmark.
-	 * The API requires `{link: {link, title, snippet}}` at minimum.
-	 * An optional highlight can be attached at creation time.
-	 */
-	async addLink(input: {
-		url: string;
-		title: string;
-		snippet: string;
-		highlight?: HighlightPosition;
-	}): Promise<CuriusLink> {
-		const response = await this.request(
-			ENDPOINTS.ADD_LINK,
-			{
-				method: "POST",
-				body: JSON.stringify({
-					link: {
-						link: input.url,
-						title: input.title,
-						snippet: input.snippet,
-						classify: false,
-					},
-					...(input.highlight && {
-						highlight: {
-							highlightText: input.highlight.rawHighlight,
-							rawHighlight: input.highlight.rawHighlight,
-							leftContext: input.highlight.leftContext,
-							rightContext: input.highlight.rightContext,
-						},
-					}),
-				}),
-			},
-			addLinkResponseSchema
-		);
-		return response.link;
-	}
-
-	/**
-	 * Get a link by URL (check if URL is already saved).
-	 * Returns null if the URL is not saved — the API returns `{}` in that case.
-	 */
-	async getLinkByUrl(url: string): Promise<CuriusLink | null> {
-		try {
-			const response = await this.request<{ link?: CuriusLink }>(
-				ENDPOINTS.GET_LINK_BY_URL,
-				{
-					method: "POST",
-					body: JSON.stringify({ url }),
-				}
-			);
-			if (!response.link) {
-				return null;
-			}
-			const result = getLinkByUrlResponseSchema.safeParse(response);
-			if (!result.success) {
-				throw new CuriusValidationError(
-					`Invalid response format: ${result.error.message}`
-				);
-			}
-			return result.data.link;
-		} catch (error) {
-			if (error instanceof CuriusNotFoundError) {
-				return null;
-			}
-			throw error;
-		}
-	}
-
-	/**
-	 * Get network info for a URL (who saved it and their highlights).
-	 * Returns null if no network data exists — the API returns `{}` for unknown URLs.
-	 */
-	async getNetworkInfo(url: string): Promise<NetworkInfo | null> {
-		const response = await this.request<{ networkInfo?: NetworkInfo }>(
-			ENDPOINTS.GET_NETWORK_LINKS,
-			{
-				method: "POST",
-				body: JSON.stringify({ url }),
-			}
-		);
-		if (!response.networkInfo) {
-			return null;
-		}
-		const result = getNetworkLinksResponseSchema.safeParse(response);
-		if (!result.success) {
-			throw new CuriusValidationError(
-				`Invalid response format: ${result.error.message}`
-			);
-		}
-		return result.data.networkInfo;
-	}
-
-	/**
-	 * Delete a saved link
-	 */
-	async deleteLink(linkId: string): Promise<void> {
-		await this.request(ENDPOINTS.DELETE_LINK(linkId), {
-			method: "DELETE",
-		});
-	}
-
-	/**
-	 * Rename a link's title
-	 */
-	async renameLink(linkId: string, title: string): Promise<void> {
-		await this.request(ENDPOINTS.RENAME_LINK(linkId), {
-			method: "POST",
-			body: JSON.stringify({ title }),
-		});
-	}
-
-	// =========================================================================
-	// Highlight endpoints
-	// =========================================================================
-
-	/**
-	 * Add a highlight to an existing link.
-	 * The API expects `{highlight: {highlightText, rawHighlight, leftContext, rightContext}}`.
-	 */
-	async addHighlight(
-		linkId: string,
-		position: HighlightPosition
-	): Promise<void> {
-		await this.request(ENDPOINTS.ADD_HIGHLIGHT(linkId), {
-			method: "POST",
-			body: JSON.stringify({
-				highlight: {
-					highlightText: position.rawHighlight,
-					rawHighlight: position.rawHighlight,
-					leftContext: position.leftContext,
-					rightContext: position.rightContext,
-				},
-			}),
-		});
-	}
-
-	/**
-	 * Delete a highlight from a link
-	 */
-	async deleteHighlight(linkId: string, highlightText: string): Promise<void> {
-		await this.request(ENDPOINTS.DELETE_HIGHLIGHT(linkId), {
-			method: "DELETE",
-			body: JSON.stringify({ highlightText }),
-		});
-	}
-
-	// =========================================================================
-	// Utility methods
-	// =========================================================================
-
-	/**
-	 * Verify that the token is valid by attempting to fetch the user.
-	 * Returns false for auth failures (401) and malformed tokens (400).
-	 */
-	async verifyToken(): Promise<boolean> {
-		try {
-			await this.getUser();
-			return true;
-		} catch (error) {
-			if (error instanceof CuriusAuthError) {
-				return false;
-			}
-			if (
-				error instanceof CuriusError &&
-				error.statusCode === 400 &&
-				error.message.toLowerCase().includes("token")
-			) {
-				return false;
-			}
-			throw error;
-		}
-	}
+export interface NewHighlight extends NewBookmark {
+	text: string;
+	contextBefore?: string;
+	contextAfter?: string;
 }
 
 /**
- * Create a new Curius client instance
+ * Everything Gloss does with Curius goes through this interface, so a change
+ * on their side is contained in one implementation.
+ *
+ * Every method rejects with a `CuriusError` rather than guess: an answer that
+ * doesn't have the expected shape is a failure, not an empty result.
  */
-export function createCuriusClient(options: CuriusClientOptions): CuriusClient {
-	return new CuriusClient(options);
+export interface CuriusApi {
+	/** The signed-in account. Fails with `login_required` if there is none. */
+	getAccount(): Promise<CuriusAccount>;
+	/**
+	 * One page of saved links; an empty page marks the end. The default list
+	 * leaves out to-read items, which have to be requested on their own.
+	 */
+	getBookmarks(
+		userId: string,
+		page: number,
+		filter?: "toRead"
+	): Promise<Parsed<CuriusBookmark>>;
+	/** Every saved link, without highlights. Tells us what to expect. */
+	getSearchIndex(userId: string): Promise<Parsed<CuriusSearchEntry>>;
+	/** The people this account follows. */
+	getFollowing(userId: string): Promise<Parsed<CuriusFollowedUser>>;
+	/** Recent highlights by people this account follows. */
+	getFriendHighlights(limit: number): Promise<Parsed<CuriusFriendHighlight>>;
+
+	/** Save a page, unless it is saved already. */
+	saveBookmark(
+		bookmark: NewBookmark
+	): Promise<{ linkId: string; alreadyExisted: boolean }>;
+	/** Save a highlight, unless that page already has one with this text. */
+	saveHighlight(
+		highlight: NewHighlight
+	): Promise<{ highlightId: string; alreadyExisted: boolean }>;
+	deleteHighlight(highlightId: string): Promise<void>;
+}
+
+export function parseEach<T>(
+	schema: z.ZodType<T>,
+	values: unknown[]
+): Parsed<T> {
+	const items = values.flatMap((value) => {
+		const result = schema.safeParse(value);
+		return result.success ? [result.data] : [];
+	});
+	return {
+		items,
+		dropped: values.length - items.length,
+		received: values.length,
+	};
+}
+
+/**
+ * Talks to the API behind curius.app's own pages.
+ *
+ * Runs on our server with the session the user handed over by connecting. It
+ * presents itself as what it is: no browser headers, no borrowed origin.
+ */
+export class CuriusClient implements CuriusApi {
+	private session: CuriusSession;
+	private readonly onSession: CuriusClientOptions["onSession"];
+	private readonly fetch: NonNullable<CuriusClientOptions["fetch"]>;
+	private readonly paceMs: number;
+	private readonly timeoutMs: number;
+	private started = false;
+
+	constructor(options: CuriusClientOptions) {
+		this.session = options.session;
+		this.onSession = options.onSession;
+		this.fetch = options.fetch ?? ((url, init) => fetch(url, init));
+		this.paceMs = options.paceMs ?? 300;
+		this.timeoutMs = options.timeoutMs ?? 20_000;
+	}
+
+	async getAccount() {
+		return parse(accountSchema, await this.query("user.me"));
+	}
+
+	async getBookmarks(userId: string, page: number, filter?: "toRead") {
+		const data = await this.query("bookmark.listByHandle", {
+			userId,
+			limit: PAGE_SIZE,
+			page,
+			...(filter && { filter }),
+		});
+		const { bookmarks } = parse(
+			z.object({ bookmarks: z.array(z.unknown()) }),
+			data
+		);
+		return parseEach(bookmarkSchema, bookmarks);
+	}
+
+	async getSearchIndex(userId: string) {
+		const data = await this.query("bookmark.listAllForSearch", { userId });
+		return parseEach(searchEntrySchema, parse(z.array(z.unknown()), data));
+	}
+
+	async getFollowing(userId: string) {
+		const data = await this.query("user.following", { userId });
+		return parseEach(followedUserSchema, parse(z.array(z.unknown()), data));
+	}
+
+	async getFriendHighlights(limit: number) {
+		const data = await this.query("highlight.followingRecent", { limit });
+		return parseEach(followingRecentSchema, parse(z.array(z.unknown()), data));
+	}
+
+	async saveBookmark(bookmark: NewBookmark) {
+		const saved = await this.getSavedPage(bookmark.url);
+		if (saved) return { linkId: saved.linkId, alreadyExisted: true };
+		const data = await this.mutate("bookmark.create", describePage(bookmark));
+		const { link } = parse(createdBookmarkSchema, data);
+		return { linkId: link.id, alreadyExisted: false };
+	}
+
+	async saveHighlight(highlight: NewHighlight) {
+		const saved = await this.getSavedPage(highlight.url);
+		const twin = saved?.highlights.find(({ text }) => text === highlight.text);
+		if (twin) return { highlightId: twin.id, alreadyExisted: true };
+		// `position` is left out: it is optional, and places text in a PDF.
+		const data = await this.mutate("highlight.saveSnippet", {
+			...describePage(highlight),
+			text: highlight.text,
+			rawText: highlight.text,
+			contextBefore: highlight.contextBefore || undefined,
+			contextAfter: highlight.contextAfter || undefined,
+		});
+		const { id } = parse(createdHighlightSchema, data);
+		return { highlightId: id, alreadyExisted: false };
+	}
+
+	async deleteHighlight(highlightId: string) {
+		await this.mutate("highlight.delete", { id: toNumericId(highlightId) });
+	}
+
+	private async getSavedPage(url: string) {
+		const saved = parse(
+			savedPageSchema,
+			await this.query("bookmark.getByUrl", { url })
+		);
+		return saved
+			? {
+					linkId: saved.link.id,
+					highlights: parseEach(highlightSchema, saved.highlights).items,
+				}
+			: null;
+	}
+
+	private async query(procedure: string, input?: unknown): Promise<unknown> {
+		const query =
+			input === undefined
+				? ""
+				: `?input=${encodeURIComponent(JSON.stringify(input))}`;
+		for (let attempt = 1; ; attempt++) {
+			await this.pace(attempt);
+			try {
+				return await this.request(`${procedure}${query}`, { method: "GET" });
+			} catch (error) {
+				const temporary =
+					error instanceof CuriusError && error.reason === "unreachable";
+				if (!temporary || attempt === READ_ATTEMPTS) throw error;
+			}
+		}
+	}
+
+	/** Sent once. Whoever owns the save decides about another attempt. */
+	private async mutate(procedure: string, input: unknown): Promise<unknown> {
+		await this.pace(1);
+		return await this.request(procedure, {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify(input),
+		});
+	}
+
+	private async pace(attempt: number): Promise<void> {
+		if (this.started) {
+			const delay = this.paceMs * attempt ** 2;
+			await new Promise((resolve) => setTimeout(resolve, delay));
+		}
+		this.started = true;
+	}
+
+	private async updateSession(headers: Headers): Promise<void> {
+		const next = applySetCookie(this.session, headers.getSetCookie());
+		if (next === this.session) return;
+		// An ended session is kept here, so the next request says so by failing.
+		if (next) this.session = next;
+		await this.onSession?.(next);
+	}
+
+	private async request(path: string, init: RequestInit): Promise<unknown> {
+		let response: Response;
+		try {
+			response = await this.fetch(`${CURIUS_ORIGIN}/trpc/${path}`, {
+				...init,
+				headers: {
+					...init.headers,
+					Cookie: `${this.session.name}=${this.session.value}`,
+				},
+				redirect: "manual",
+				signal: AbortSignal.timeout(this.timeoutMs),
+			});
+		} catch (error) {
+			throw new CuriusError("unreachable", "Couldn't reach Curius", {
+				cause: error,
+			});
+		}
+		await this.updateSession(response.headers);
+		if (!response.ok) {
+			throw new CuriusError(
+				reasonForStatus(response.status),
+				`Curius answered with status ${response.status}`
+			);
+		}
+		const body: unknown = await response.json().catch(() => null);
+		const { result } = parse(
+			z.object({ result: z.object({ data: z.unknown() }) }),
+			body
+		);
+		return result.data;
+	}
+}
+
+function parse<T>(schema: z.ZodType<T>, data: unknown): T {
+	const result = schema.safeParse(data);
+	if (result.success) return result.data;
+	throw new CuriusError(
+		"unexpected_response",
+		"Curius answered in a form we don't recognize"
+	);
+}
+
+function describePage(page: NewBookmark) {
+	return {
+		url: page.url,
+		submittedUrl: page.url,
+		operation: { ownerId: page.ownerId, id: page.operationId },
+		title: page.title,
+		snippet: page.snippet?.slice(0, MAX_SNIPPET) || undefined,
+	};
+}
+
+/** Curius identifies links and highlights by number; we store ids as text. */
+function toNumericId(id: string): number {
+	const number = Number(id);
+	if (Number.isSafeInteger(number) && number > 0) return number;
+	throw new CuriusError("unexpected_response", "Not a Curius id");
 }

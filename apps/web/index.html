@@ -3,13 +3,34 @@
 	<head>
 		<meta charset="UTF-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1.0" />
-		<title>gloss</title>
+		<title>Gloss</title>
+		<meta
+			name="description"
+			content="Highlight what you read on the web, and see what your friends marked on the same pages."
+		/>
+		<link rel="icon" href="/favicon.ico" sizes="32x32" />
 		<link rel="icon" type="image/svg+xml" href="/icon.svg" />
 		<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+		<meta property="og:site_name" content="Gloss" />
+		<meta property="og:type" content="website" />
+		<meta property="og:title" content="Gloss: read closely, together" />
+		<meta
+			property="og:description"
+			content="Highlight what you read on the web, and see what your friends marked on the same pages."
+		/>
+		<meta property="og:image" content="https://gloss.space/og.png" />
+		<meta property="og:image:width" content="1200" />
+		<meta property="og:image:height" content="630" />
+		<meta property="og:image:alt" content="Read closely, together. Gloss." />
+		<meta name="twitter:card" content="summary_large_image" />
+		<!-- Blocking on purpose: sets the theme before first paint. External
+		     because the CSP refuses inline scripts. -->
+		<script src="/theme.js"></script>
 	</head>
 
 	<body>
 		<div id="app"></div>
+		<noscript>Gloss needs JavaScript to run.</noscript>
 		<script type="module" src="/src/main.tsx"></script>
 	</body>
 </html>

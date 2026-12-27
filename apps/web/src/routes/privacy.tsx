@@ -10,7 +10,7 @@ export const Route = createFileRoute("/privacy")({
 	component: PrivacyRoute,
 	head: () => ({
 		meta: [
-			{ title: "Privacy — Gloss" },
+			{ title: "Privacy · Gloss" },
 			{
 				name: "description",
 				content:

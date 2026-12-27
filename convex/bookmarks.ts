@@ -1,20 +1,62 @@
-import { v } from "convex/values";
+import { paginationOptsValidator } from "convex/server";
+import { ConvexError, v } from "convex/values";
 
-import { internalQuery, mutation, query } from "./_generated/server";
+import type { Doc, Id } from "./_generated/dataModel";
+
+import {
+	internalMutation,
+	internalQuery,
+	mutation,
+	type MutationCtx,
+	query,
+	type QueryCtx,
+} from "./_generated/server";
+import {
+	bookmarkDelta,
+	bookmarkVisibility,
+	type Visibility,
+} from "./lib/audience";
+import {
+	countAudiences,
+	startAudienceChange,
+	stepAudienceChange,
+} from "./lib/audienceChange";
 import { getAuthenticatedUser, requireAuth } from "./lib/auth";
+import { listOwnBookmarks } from "./lib/bookmarks";
 import { cascadeDeleteBookmark } from "./lib/cascade";
-import { extractDomain, hashUrl, normalizeUrl } from "./lib/url";
+import {
+	sendsNewSaves,
+	syncBookmark,
+	withdrawBookmark,
+} from "./lib/curiusSync";
+import { keepBookmark } from "./lib/imports";
+import { assertMaxLength, clampLimit, LIMITS, truncate } from "./lib/limits";
+import { assertWithinLimit } from "./lib/ratelimit";
+import { findCreated, rememberCreated } from "./lib/retries";
+import { bumpCounts, isUntouchedImport } from "./lib/stats";
+import {
+	findTag,
+	getBookmarkTags,
+	getOrCreateTags,
+	listTagsWithCounts,
+	type SystemTag,
+	withTags,
+} from "./lib/tags";
+import {
+	bookmarkSearchContent,
+	bucketEnd,
+	hashPage,
+	hashUrl,
+	parseBucket,
+	parseWebUrl,
+	safeProfileUrl,
+} from "./lib/url";
+import { visibilityValidator } from "./lib/validators";
 
-function buildSearchContent(args: {
-	title?: string;
-	description?: string;
-	siteName?: string;
-	url: string;
-}): string {
-	const domain = extractDomain(args.url);
-	return [args.title, args.description, args.siteName, domain]
-		.filter(Boolean)
-		.join(" ");
+/** Page-supplied image URLs: dropped when they aren't plain web links. */
+function safeImage(url: string | undefined): string | undefined {
+	if (!url || url.length > LIMITS.url) return undefined;
+	return safeProfileUrl(url) ?? undefined;
 }
 
 export const create = mutation({
@@ -27,53 +69,66 @@ export const create = mutation({
 		ogDescription: v.optional(v.string()),
 		siteName: v.optional(v.string()),
 		tags: v.optional(v.array(v.string())),
+		/** Who sees it. The user's default for new pages when absent. */
+		visibility: v.optional(visibilityValidator),
+		/** Send it to Curius too. Only an explicit true ever does. */
+		toCurius: v.optional(v.boolean()),
+		/** A UUID made by the client, reused when it repeats this request. */
+		clientId: v.optional(v.string()),
 	},
 	handler: async (ctx, args) => {
 		const { userId } = await requireAuth(ctx);
+		const created = await findCreated(ctx, "bookmarks", userId, args.clientId);
+		if (created) return hydrateBookmark(ctx, created._id);
+		await assertWithinLimit(ctx, "bookmarkCreate", userId);
 
-		const normalizedUrl = normalizeUrl(args.url);
-		const urlHash = await hashUrl(normalizedUrl);
-
-		// Check uniqueness
+		const url = parseWebUrl(args.url);
+		const urlHash = await hashUrl(url);
 		const existing = await ctx.db
 			.query("bookmarks")
 			.withIndex("by_userId_urlHash", (q) =>
 				q.eq("userId", userId).eq("urlHash", urlHash)
 			)
 			.first();
-		if (existing) throw new Error("URL already bookmarked");
+		if (existing) throw new ConvexError("URL already bookmarked");
 
-		const searchContent = buildSearchContent({
-			title: args.title,
-			description: args.description,
-			siteName: args.siteName,
-			url: normalizedUrl,
-		});
+		// Stored even when it is the default, which may change later.
+		const visibility =
+			args.visibility ??
+			(await ctx.db.get(userId))?.bookmarksVisibility ??
+			"public";
+		assertSendable(args.toCurius, visibility);
+		const asked = args.toCurius === true && (await sendsNewSaves(ctx, userId));
 
+		const text = {
+			title: truncate(args.title, LIMITS.title),
+			description: truncate(args.description, LIMITS.description),
+			siteName: truncate(args.siteName, LIMITS.title),
+		};
 		const bookmarkId = await ctx.db.insert("bookmarks", {
 			userId,
-			url: normalizedUrl,
+			url,
 			urlHash,
-			title: args.title,
-			description: args.description,
-			favicon: args.favicon,
-			ogImage: args.ogImage,
-			ogDescription: args.ogDescription,
-			siteName: args.siteName,
-			searchContent,
+			...text,
+			ogDescription: truncate(args.ogDescription, LIMITS.description),
+			favicon: safeImage(args.favicon),
+			ogImage: safeImage(args.ogImage),
+			searchContent: bookmarkSearchContent({ ...text, url }),
+			savedAt: Date.now(),
+			visibility,
+			audienceSetAt: Date.now(),
+			toCurius: asked || undefined,
+		});
+		await bumpCounts(ctx, userId, {
+			bookmarks: 1,
+			...bookmarkDelta(visibility, 1),
 		});
 
-		// Handle tags
-		if (args.tags && args.tags.length > 0) {
-			const tagIds = await getOrCreateTags(ctx, userId, args.tags);
-			for (const tagId of tagIds) {
-				await ctx.db.insert("bookmarkTags", {
-					bookmarkId,
-					tagId,
-				});
-			}
+		for (const tagId of await getOrCreateTags(ctx, userId, args.tags ?? [])) {
+			await ctx.db.insert("bookmarkTags", { bookmarkId, tagId });
 		}
-
+		await syncBookmark(ctx, bookmarkId, { asked });
+		await rememberCreated(ctx, "bookmarks", userId, args.clientId, bookmarkId);
 		return hydrateBookmark(ctx, bookmarkId);
 	},
 });
@@ -81,101 +136,104 @@ export const create = mutation({
 export const remove = mutation({
 	args: { id: v.id("bookmarks") },
 	handler: async (ctx, args) => {
-		const { userId } = await requireAuth(ctx);
-		const existing = await ctx.db.get(args.id);
-		if (!existing) throw new Error("Bookmark not found");
-		if (existing.userId !== userId)
-			throw new Error("Not authorized to delete this bookmark");
-
+		const existing = await requireOwn(ctx, args.id);
+		await withdrawBookmark(ctx, args.id);
 		await cascadeDeleteBookmark(ctx, args.id);
+		await bumpCounts(ctx, existing.userId, {
+			bookmarks: -1,
+			...bookmarkDelta(existing.visibility, -1),
+			importedPages: isUntouchedImport(existing) ? -1 : 0,
+		});
 		return { success: true };
 	},
 });
 
 export const list = query({
 	args: {
-		paginationOpts: v.any(),
+		paginationOpts: paginationOptsValidator,
 		tagId: v.optional(v.id("tags")),
 		search: v.optional(v.string()),
 	},
 	handler: async (ctx, args) => {
 		const auth = await getAuthenticatedUser(ctx);
 		if (!auth) return { page: [], isDone: true, continueCursor: "" };
-
-		if (args.search) {
-			// Use FTS
-			const results = await ctx.db
-				.query("bookmarks")
-				.withSearchIndex("search_content", (q) =>
-					q.search("searchContent", args.search!).eq("userId", auth.userId)
-				)
-				.take(50);
-
-			// If tag filter, post-filter
-			if (args.tagId) {
-				const bookmarkTagDocs = await ctx.db
-					.query("bookmarkTags")
-					.withIndex("by_tagId", (q) => q.eq("tagId", args.tagId!))
-					.collect();
-				const taggedBookmarkIds = new Set(
-					bookmarkTagDocs.map((bt) => bt.bookmarkId)
-				);
-				return {
-					page: results.filter((b) => taggedBookmarkIds.has(b._id)),
-					isDone: true,
-					continueCursor: "",
-				};
-			}
-
-			return { page: results, isDone: true, continueCursor: "" };
-		}
-
-		// If tag filter without search, get tagged bookmark IDs first
-		if (args.tagId) {
-			const bookmarkTagDocs = await ctx.db
-				.query("bookmarkTags")
-				.withIndex("by_tagId", (q) => q.eq("tagId", args.tagId!))
-				.collect();
-			const taggedBookmarkIds = new Set(
-				bookmarkTagDocs.map((bt) => bt.bookmarkId)
-			);
-
-			const allBookmarks = await ctx.db
-				.query("bookmarks")
-				.withIndex("by_userId", (q) => q.eq("userId", auth.userId))
-				.order("desc")
-				.collect();
-
-			const filtered = allBookmarks.filter((b) => taggedBookmarkIds.has(b._id));
-			return { page: filtered, isDone: true, continueCursor: "" };
-		}
-
-		return ctx.db
-			.query("bookmarks")
-			.withIndex("by_userId", (q) => q.eq("userId", auth.userId))
-			.order("desc")
-			.paginate(args.paginationOpts);
+		return listOwnBookmarks(ctx, { ...args, userId: auth.userId });
 	},
 });
 
+/** Bookmarks tagged `to-read`, most recently queued first. */
+export const listReadLater = query({
+	args: { limit: v.optional(v.number()) },
+	handler: async (ctx, args) => {
+		const auth = await getAuthenticatedUser(ctx);
+		const tag = auth && (await findTag(ctx, auth.userId, "to-read"));
+		if (!tag) return { items: [], total: 0 };
+
+		const links = await ctx.db
+			.query("bookmarkTags")
+			.withIndex("by_tagId", (q) => q.eq("tagId", tag._id))
+			.order("desc")
+			.collect();
+		const bookmarks = await Promise.all(
+			links
+				.slice(0, clampLimit(args.limit, 20, 1000))
+				.map((link) => ctx.db.get(link.bookmarkId))
+		);
+		return {
+			items: await Promise.all(
+				bookmarks.filter((b) => b !== null).map((b) => withTags(ctx, b))
+			),
+			total: links.length,
+		};
+	},
+});
+
+/** Most of someone's bookmarks returned for a bucket. */
+const MAX_PER_BUCKET = 100;
+
+/**
+ * The user's own bookmarks in a bucket (see `parseBucket`), for the client to
+ * match on `urlHash`.
+ */
+export const getByUrl = query({
+	args: { urlHashPrefix: v.string() },
+	handler: async (ctx, args) => {
+		const prefix = parseBucket(args.urlHashPrefix);
+		const auth = await getAuthenticatedUser(ctx);
+		if (!auth) return { items: [], truncated: false };
+		const found = await ctx.db
+			.query("bookmarks")
+			.withIndex("by_userId_urlHash", (q) =>
+				q
+					.eq("userId", auth.userId)
+					.gte("urlHash", prefix)
+					.lt("urlHash", bucketEnd(prefix))
+			)
+			.take(MAX_PER_BUCKET + 1);
+		return {
+			items: await Promise.all(
+				found.slice(0, MAX_PER_BUCKET).map((b) => withTags(ctx, b))
+			),
+			truncated: found.length > MAX_PER_BUCKET,
+		};
+	},
+});
+
+/** The user's own bookmark of a page, by address, for released extensions. */
 export const checkUrl = query({
 	args: { url: v.string() },
 	handler: async (ctx, args) => {
 		const auth = await getAuthenticatedUser(ctx);
 		if (!auth) return null;
 
-		const normalizedUrl = normalizeUrl(args.url);
-		const urlHash = await hashUrl(normalizedUrl);
-
+		const urlHash = await hashPage(args.url);
 		const existing = await ctx.db
 			.query("bookmarks")
 			.withIndex("by_userId_urlHash", (q) =>
 				q.eq("userId", auth.userId).eq("urlHash", urlHash)
 			)
 			.first();
-
-		if (!existing) return null;
-		return hydrateBookmark(ctx, existing._id);
+		return existing ? withTags(ctx, existing) : null;
 	},
 });
 
@@ -185,48 +243,62 @@ export const update = mutation({
 		title: v.optional(v.string()),
 		description: v.optional(v.string()),
 		tags: v.optional(v.array(v.string())),
+		visibility: v.optional(visibilityValidator),
+		toCurius: v.optional(v.boolean()),
 	},
 	handler: async (ctx, args) => {
-		const { userId } = await requireAuth(ctx);
-		const existing = await ctx.db.get(args.id);
-		if (!existing) throw new Error("Bookmark not found");
-		if (existing.userId !== userId)
-			throw new Error("Not authorized to update this bookmark");
+		const existing = await requireOwn(ctx, args.id);
+		const { userId } = existing;
+		const visibility =
+			args.visibility ?? bookmarkVisibility(existing, await ctx.db.get(userId));
+		assertSendable(args.toCurius, visibility);
+		const asked =
+			args.toCurius === true &&
+			existing.importSource !== "curius" &&
+			(await sendsNewSaves(ctx, userId));
+		await keepBookmark(ctx, existing);
+		assertMaxLength("Title", args.title, LIMITS.title);
+		assertMaxLength("Description", args.description, LIMITS.description);
 
-		const updates: Record<string, unknown> = {};
-		if (args.title !== undefined) updates.title = args.title;
-		if (args.description !== undefined) updates.description = args.description;
-
-		// Recompute search content
-		updates.searchContent = buildSearchContent({
-			title: args.title ?? existing.title ?? undefined,
-			description: args.description ?? existing.description ?? undefined,
-			siteName: existing.siteName ?? undefined,
-			url: existing.url,
+		const title = args.title ?? existing.title;
+		const description = args.description ?? existing.description;
+		await ctx.db.patch(args.id, {
+			title,
+			description,
+			visibility,
+			audienceSetAt: args.visibility ? Date.now() : existing.audienceSetAt,
+			toCurius:
+				asked ||
+				(args.toCurius === undefined && existing.toCurius) ||
+				undefined,
+			searchContent: bookmarkSearchContent({
+				title,
+				description,
+				siteName: existing.siteName,
+				url: existing.url,
+			}),
 		});
 
-		await ctx.db.patch(args.id, updates);
-
-		// Sync tags if provided
-		if (args.tags !== undefined) {
-			const tagIds = await getOrCreateTags(ctx, userId, args.tags);
-			await syncBookmarkTags(ctx, args.id, tagIds);
+		if (visibility !== existing.visibility) {
+			await bumpCounts(ctx, userId, bookmarkDelta(existing.visibility, -1));
+			await bumpCounts(ctx, userId, bookmarkDelta(visibility, 1));
 		}
-
+		if (args.tags !== undefined) {
+			await syncTags(
+				ctx,
+				args.id,
+				await getOrCreateTags(ctx, existing.userId, args.tags)
+			);
+		}
+		await syncBookmark(ctx, args.id, { asked });
 		return hydrateBookmark(ctx, args.id);
 	},
 });
 
 // Internal variant for API-key-authenticated HTTP actions.
 export const listByUserInternal = internalQuery({
-	args: { userId: v.id("users"), paginationOpts: v.any() },
-	handler: async (ctx, args) => {
-		return ctx.db
-			.query("bookmarks")
-			.withIndex("by_userId", (q) => q.eq("userId", args.userId))
-			.order("desc")
-			.paginate(args.paginationOpts);
-	},
+	args: { userId: v.id("users"), paginationOpts: paginationOptsValidator },
+	handler: (ctx, args) => listOwnBookmarks(ctx, args),
 });
 
 export const listTags = query({
@@ -234,198 +306,156 @@ export const listTags = query({
 	handler: async (ctx, args) => {
 		const auth = await getAuthenticatedUser(ctx);
 		if (!auth) return [];
-
-		const tags = await ctx.db
-			.query("tags")
-			.withIndex("by_userId", (q) => q.eq("userId", auth.userId))
-			.collect();
-
-		// Count bookmarks per tag
-		const tagsWithCounts = await Promise.all(
-			tags.map(async (tag) => {
-				const bookmarkTags = await ctx.db
-					.query("bookmarkTags")
-					.withIndex("by_tagId", (q) => q.eq("tagId", tag._id))
-					.collect();
-				return { ...tag, bookmarkCount: bookmarkTags.length };
-			})
-		);
-
-		// Sort: system tags first, then by count desc
-		tagsWithCounts.sort((a, b) => {
-			if (a.isSystem !== b.isSystem) return a.isSystem ? -1 : 1;
-			return b.bookmarkCount - a.bookmarkCount;
-		});
-
-		return args.limit ? tagsWithCounts.slice(0, args.limit) : tagsWithCounts;
+		return (await listTagsWithCounts(ctx, auth.userId)).slice(0, args.limit);
 	},
 });
 
 // Internal variant for API-key-authenticated HTTP actions.
 export const listTagsByUserInternal = internalQuery({
 	args: { userId: v.id("users"), limit: v.optional(v.number()) },
-	handler: async (ctx, args) => {
-		const tags = await ctx.db
-			.query("tags")
-			.withIndex("by_userId", (q) => q.eq("userId", args.userId))
-			.collect();
-
-		const tagsWithCounts = await Promise.all(
-			tags.map(async (tag) => {
-				const bookmarkTags = await ctx.db
-					.query("bookmarkTags")
-					.withIndex("by_tagId", (q) => q.eq("tagId", tag._id))
-					.collect();
-				return { ...tag, bookmarkCount: bookmarkTags.length };
-			})
-		);
-
-		tagsWithCounts.sort((a, b) => {
-			if (a.isSystem !== b.isSystem) return a.isSystem ? -1 : 1;
-			return b.bookmarkCount - a.bookmarkCount;
-		});
-
-		return args.limit ? tagsWithCounts.slice(0, args.limit) : tagsWithCounts;
-	},
+	handler: async (ctx, args) =>
+		(await listTagsWithCounts(ctx, args.userId)).slice(0, args.limit),
 });
 
 export const toggleFavorite = mutation({
 	args: { id: v.id("bookmarks") },
-	handler: async (ctx, args) => {
-		const { added } = await toggleSystemTag(ctx, args.id, "favorites");
-		return { favorited: added, bookmark: await hydrateBookmark(ctx, args.id) };
-	},
+	handler: async (ctx, args) => ({
+		favorited: await toggleSystemTag(ctx, args.id, "favorites"),
+		bookmark: await hydrateBookmark(ctx, args.id),
+	}),
 });
 
 export const toggleReadLater = mutation({
 	args: { id: v.id("bookmarks") },
-	handler: async (ctx, args) => {
-		const { added } = await toggleSystemTag(ctx, args.id, "to-read");
-		return { toRead: added, bookmark: await hydrateBookmark(ctx, args.id) };
+	handler: async (ctx, args) => ({
+		toRead: await toggleSystemTag(ctx, args.id, "to-read"),
+		bookmark: await hydrateBookmark(ctx, args.id),
+	}),
+});
+
+// ─── Changing saved pages ───────────────────────────
+
+/**
+ * How many saved pages each audience has, and how many have a copy on Curius.
+ * Those copies stay there: Gloss can't remove saved pages from Curius yet.
+ */
+export const audienceCounts = query({
+	args: {},
+	handler: async (ctx) => {
+		const auth = await getAuthenticatedUser(ctx);
+		const user = auth && (await ctx.db.get(auth.userId));
+		return user ? countAudiences(ctx, user) : null;
 	},
+});
+
+/**
+ * Give every saved page whose audience is in `from` the audience `to`. Other
+ * pages are left alone, as are any saved or changed one by one meanwhile.
+ * Large libraries take a moment; `audienceCounts.changing` tells when it's done.
+ */
+export const changeAudience = mutation({
+	args: { from: v.array(visibilityValidator), to: visibilityValidator },
+	handler: async (ctx, args) => {
+		const { userId } = await requireAuth(ctx);
+		const user = await ctx.db.get(userId);
+		if (!user) throw new ConvexError("User not found");
+		await startAudienceChange(ctx, user, args);
+		return { success: true };
+	},
+});
+
+export const continueAudienceChange = internalMutation({
+	args: { userId: v.id("users"), startedAt: v.number() },
+	handler: (ctx, { userId, startedAt }) =>
+		stepAudienceChange(ctx, userId, startedAt),
 });
 
 // ─── Helper functions ───────────────────────────────
 
-import type { Id } from "./_generated/dataModel";
-import type { MutationCtx, QueryCtx } from "./_generated/server";
+/** Anyone can see what is on Curius, so private bookmarks can't go there. */
+function assertSendable(toCurius: boolean | undefined, visibility: Visibility) {
+	if (toCurius && visibility === "private") {
+		throw new ConvexError("Private bookmarks can't be saved to Curius.");
+	}
+}
+
+/** Another user's bookmark reads as missing, so ids can't be probed. */
+async function requireOwn(
+	ctx: MutationCtx,
+	id: Id<"bookmarks">
+): Promise<Doc<"bookmarks">> {
+	const { userId } = await requireAuth(ctx);
+	const bookmark = await ctx.db.get(id);
+	if (!bookmark || bookmark.userId !== userId) {
+		throw new ConvexError("Bookmark not found");
+	}
+	return bookmark;
+}
 
 async function hydrateBookmark(
 	ctx: QueryCtx | MutationCtx,
 	id: Id<"bookmarks">
 ) {
 	const bookmark = await ctx.db.get(id);
-	if (!bookmark) throw new Error("Bookmark not found");
-	const links = await ctx.db
-		.query("bookmarkTags")
-		.withIndex("by_bookmarkId", (q) => q.eq("bookmarkId", id))
-		.collect();
-	const tags = await Promise.all(links.map((l) => ctx.db.get(l.tagId)));
-	return { ...bookmark, tags: tags.filter((t) => t !== null) };
+	if (!bookmark) throw new ConvexError("Bookmark not found");
+	return withTags(ctx, bookmark);
 }
 
-const SYSTEM_TAG_COLORS: Record<string, string> = {
-	favorites: "#fbbf24",
-	"to-read": "#60a5fa",
-};
-
-async function getOrCreateTags(
-	ctx: MutationCtx,
-	userId: Id<"users">,
-	tagNames: string[]
-): Promise<Id<"tags">[]> {
-	const ids: Id<"tags">[] = [];
-	for (const name of tagNames) {
-		const normalized = name.toLowerCase().trim();
-		const existing = await ctx.db
-			.query("tags")
-			.withIndex("by_userId_name", (q) =>
-				q.eq("userId", userId).eq("name", normalized)
-			)
-			.first();
-
-		if (existing) {
-			ids.push(existing._id);
-		} else {
-			const isSystem = normalized in SYSTEM_TAG_COLORS;
-			const id = await ctx.db.insert("tags", {
-				userId,
-				name: normalized,
-				color: SYSTEM_TAG_COLORS[normalized],
-				isSystem,
-			});
-			ids.push(id);
-		}
-	}
-	return ids;
-}
-
-async function syncBookmarkTags(
+/**
+ * Replace a bookmark's own tags. System tags are left as they are: an editor
+ * that hides them would otherwise un-favorite a bookmark by saving it. They
+ * change through the toggles instead.
+ */
+async function syncTags(
 	ctx: MutationCtx,
 	bookmarkId: Id<"bookmarks">,
 	tagIds: Id<"tags">[]
 ) {
-	// Delete existing associations
-	const existing = await ctx.db
-		.query("bookmarkTags")
-		.withIndex("by_bookmarkId", (q) => q.eq("bookmarkId", bookmarkId))
-		.collect();
-	for (const bt of existing) {
-		await ctx.db.delete(bt._id);
+	const current = await getBookmarkTags(ctx, bookmarkId);
+	const wanted = new Set(tagIds);
+	for (const tag of current) {
+		if (wanted.delete(tag._id) || tag.isSystem) continue;
+		const link = await findLink(ctx, bookmarkId, tag._id);
+		if (link) await ctx.db.delete(link._id);
 	}
-
-	// Insert new associations
-	for (const tagId of tagIds) {
+	for (const tagId of wanted) {
 		await ctx.db.insert("bookmarkTags", { bookmarkId, tagId });
 	}
 }
 
+function findLink(
+	ctx: MutationCtx,
+	bookmarkId: Id<"bookmarks">,
+	tagId: Id<"tags">
+) {
+	return ctx.db
+		.query("bookmarkTags")
+		.withIndex("by_bookmark_tag", (q) =>
+			q.eq("bookmarkId", bookmarkId).eq("tagId", tagId)
+		)
+		.first();
+}
+
+/** Returns whether the bookmark has the tag afterwards. */
 async function toggleSystemTag(
 	ctx: MutationCtx,
 	bookmarkId: Id<"bookmarks">,
-	tagName: string
-) {
-	const { userId } = await requireAuth(ctx);
-	const bookmark = await ctx.db.get(bookmarkId);
-	if (!bookmark) throw new Error("Bookmark not found");
-	if (bookmark.userId !== userId)
-		throw new Error("Not authorized to modify this bookmark");
-
-	// Ensure system tag exists
-	let tag = await ctx.db
-		.query("tags")
-		.withIndex("by_userId_name", (q) =>
-			q.eq("userId", userId).eq("name", tagName)
-		)
-		.first();
-
-	if (!tag) {
-		const tagId = await ctx.db.insert("tags", {
-			userId,
-			name: tagName,
-			color: SYSTEM_TAG_COLORS[tagName],
-			isSystem: true,
-		});
-		tag = await ctx.db.get(tagId);
+	name: SystemTag
+): Promise<boolean> {
+	const bookmark = await requireOwn(ctx, bookmarkId);
+	await keepBookmark(ctx, bookmark);
+	const [tagId] = await getOrCreateTags(ctx, bookmark.userId, [name]);
+	if (!tagId) throw new Error("Failed to create tag");
+	const link = await findLink(ctx, bookmarkId, tagId);
+	if (link) {
+		await ctx.db.delete(link._id);
+		return false;
 	}
-	if (!tag) throw new Error("Failed to create tag");
-
-	// Check if bookmark already has this tag
-	const existingLink = await ctx.db
-		.query("bookmarkTags")
-		.withIndex("by_bookmark_tag", (q) =>
-			q.eq("bookmarkId", bookmarkId).eq("tagId", tag!._id)
-		)
-		.first();
-
-	if (existingLink) {
-		await ctx.db.delete(existingLink._id);
-		return { added: false };
+	await ctx.db.insert("bookmarkTags", { bookmarkId, tagId });
+	// Something to read later isn't a recommendation yet, so it never goes to
+	// Curius, not even once it has been read. `syncBookmark` sees to that.
+	if (name === "to-read") {
+		await syncBookmark(ctx, bookmarkId, { asked: false });
 	}
-
-	await ctx.db.insert("bookmarkTags", {
-		bookmarkId,
-		tagId: tag._id,
-	});
-	return { added: true };
+	return true;
 }

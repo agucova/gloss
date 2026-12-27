@@ -1,398 +1,282 @@
 import type { Id } from "@convex/_generated/dataModel";
 
+import { Tabs } from "@base-ui/react/tabs";
 import { api } from "@convex/_generated/api";
-import { cn } from "@gloss/dashboard";
-import { useVirtualizer } from "@tanstack/react-virtual";
-import { usePaginatedQuery, useQuery } from "convex/react";
-import { Bookmark, Highlighter, Search, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import {
+	type PaginationStatus,
+	usePaginatedQuery,
+	useQuery,
+} from "convex/react";
+import { Search } from "lucide-react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { BookmarkCard, HighlightCard } from "@/components/cards";
+import { HighlightActions } from "@/components/library/item-actions";
+import { usePendingDeletes } from "@/components/library/pending-deletes";
 import Loader from "@/components/loader";
+import { PersonRow } from "@/components/profile/person-row";
 import { TagFilterPills } from "@/components/profile/tag-filter-pills";
 import { Input } from "@/components/ui/input";
+
+const PAGE_SIZE = 20;
+const TAB_CLASS =
+	"px-3 py-2.5 text-sm text-muted-foreground transition-colors outline-none first:pl-0 hover:text-foreground focus-visible:text-foreground focus-visible:underline focus-visible:underline-offset-4 data-active:font-medium data-active:text-foreground";
 
 interface ProfileTabsProps {
 	profile: {
 		_id: Id<"users">;
 		name: string;
-		bookmarksVisibility?: string | null;
-		isFriend: boolean;
 		isOwnProfile: boolean;
+		canViewBookmarks: boolean;
 	};
-	isOwnProfile: boolean;
+	isSignedIn: boolean;
 }
 
-type Tab = "highlights" | "bookmarks";
-
-export function ProfileTabs({ profile, isOwnProfile }: ProfileTabsProps) {
-	const [activeTab, setActiveTab] = useState<Tab>("highlights");
-	const [searchInput, setSearchInput] = useState("");
-	const [debouncedSearch, setDebouncedSearch] = useState("");
-	const [selectedTagId, setSelectedTagId] = useState<string | null>(null);
-
-	useEffect(() => {
-		const timer = setTimeout(() => setDebouncedSearch(searchInput), 300);
-		return () => clearTimeout(timer);
-	}, [searchInput]);
-
-	const handleTabChange = (tab: Tab) => {
-		setActiveTab(tab);
-		setSearchInput("");
-		setDebouncedSearch("");
-		setSelectedTagId(null);
-	};
-
-	const canViewBookmarks =
-		isOwnProfile ||
-		profile.bookmarksVisibility === "public" ||
-		(profile.bookmarksVisibility === "friends" && profile.isFriend);
-
-	const tags = useQuery(
-		api.users.getUserTags,
-		canViewBookmarks && activeTab === "bookmarks"
-			? { userId: profile._id }
-			: "skip"
-	);
-
+export function ProfileTabs({ profile, isSignedIn }: ProfileTabsProps) {
 	return (
-		<div className="flex min-h-[calc(100vh-12rem)] flex-col">
-			<div className="flex gap-1 border-b border-border">
-				<TabButton
-					active={activeTab === "highlights"}
-					icon={<Highlighter className="h-4 w-4" />}
-					label="Highlights"
-					onClick={() => handleTabChange("highlights")}
-				/>
-				{canViewBookmarks && (
-					<TabButton
-						active={activeTab === "bookmarks"}
-						icon={<Bookmark className="h-4 w-4" />}
-						label="Bookmarks"
-						onClick={() => handleTabChange("bookmarks")}
-					/>
+		<Tabs.Root className="min-w-0" defaultValue="highlights">
+			<Tabs.List
+				activateOnFocus
+				aria-label={`${profile.name}'s profile`}
+				className="flex gap-2 border-b border-border"
+			>
+				<Tabs.Tab className={TAB_CLASS} value="highlights">
+					Highlights
+				</Tabs.Tab>
+				{profile.canViewBookmarks && (
+					<Tabs.Tab className={TAB_CLASS} value="bookmarks">
+						Bookmarks
+					</Tabs.Tab>
 				)}
-			</div>
-
-			<div className="relative py-4">
-				<Search className="absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-				<Input
-					className="h-9 rounded-md border-border/60 bg-muted/30 pr-9 pl-9 focus-visible:bg-background"
-					onChange={(e) => setSearchInput(e.target.value)}
-					placeholder={
-						activeTab === "highlights"
-							? "Search highlights..."
-							: "Search bookmarks..."
-					}
-					value={searchInput}
-				/>
-				{searchInput && (
-					<button
-						className="absolute top-1/2 right-3 -translate-y-1/2 text-muted-foreground transition-colors hover:text-foreground"
-						onClick={() => {
-							setSearchInput("");
-							setDebouncedSearch("");
-						}}
-						type="button"
-					>
-						<X className="h-4 w-4" />
-					</button>
+				{isSignedIn && (
+					<Tabs.Tab className={TAB_CLASS} value="friends">
+						Friends
+					</Tabs.Tab>
 				)}
-			</div>
-
-			{activeTab === "bookmarks" && canViewBookmarks && (
-				<TagFilterPills
-					isLoading={tags === undefined}
-					onSelectTag={setSelectedTagId}
-					selectedTagId={selectedTagId}
-					tags={tags ?? []}
-				/>
+			</Tabs.List>
+			<Tabs.Panel className="pt-4 outline-none" value="highlights">
+				<HighlightsPanel profile={profile} />
+			</Tabs.Panel>
+			{profile.canViewBookmarks && (
+				<Tabs.Panel className="pt-4 outline-none" value="bookmarks">
+					<BookmarksPanel profile={profile} />
+				</Tabs.Panel>
 			)}
-
-			<div className="flex-1">
-				{activeTab === "highlights" && (
-					<HighlightsList searchQuery={debouncedSearch} userId={profile._id} />
-				)}
-				{activeTab === "bookmarks" && canViewBookmarks && (
-					<BookmarksList
-						searchQuery={debouncedSearch}
-						selectedTagId={selectedTagId}
-						userId={profile._id}
-					/>
-				)}
-			</div>
-		</div>
+			{isSignedIn && (
+				<Tabs.Panel className="pt-4 outline-none" value="friends">
+					<FriendsPanel profile={profile} />
+				</Tabs.Panel>
+			)}
+		</Tabs.Root>
 	);
 }
 
-interface TabButtonProps {
-	active: boolean;
-	icon: React.ReactNode;
-	label: string;
-	onClick: () => void;
-}
+type PanelProps = Pick<ProfileTabsProps, "profile">;
 
-function TabButton({ active, icon, label, onClick }: TabButtonProps) {
-	return (
-		<button
-			className={cn(
-				"flex items-center gap-2 border-b-2 px-4 py-2.5 text-sm font-medium transition-colors outline-none focus-visible:bg-muted/50",
-				active
-					? "border-foreground text-foreground"
-					: "border-transparent text-muted-foreground hover:text-foreground"
-			)}
-			onClick={onClick}
-			type="button"
-		>
-			{icon}
-			{label}
-		</button>
-	);
-}
-
-function HighlightsList({
-	userId,
-	searchQuery,
-}: {
-	userId: Id<"users">;
-	searchQuery: string;
-}) {
-	const parentRef = useRef<HTMLDivElement>(null);
-
-	const highlightsQuery = usePaginatedQuery(
+function HighlightsPanel({ profile }: PanelProps) {
+	const search = useDebouncedSearch();
+	const pendingDeletes = usePendingDeletes();
+	const { results, status, loadMore } = usePaginatedQuery(
 		api.users.getUserHighlights,
 		{
-			userId,
-			...(searchQuery ? { search: searchQuery } : {}),
+			userId: profile._id,
+			...(search.query ? { search: search.query } : {}),
 		},
-		{ initialNumItems: 20 }
+		{ initialNumItems: PAGE_SIZE }
 	);
 
-	const highlights = highlightsQuery.results ?? [];
-	const canLoadMore = highlightsQuery.status === "CanLoadMore";
-	const isLoadingMore = highlightsQuery.status === "LoadingMore";
-
-	const virtualizer = useVirtualizer({
-		count: canLoadMore ? highlights.length + 1 : highlights.length,
-		getScrollElement: () => parentRef.current,
-		estimateSize: () => 100,
-		overscan: 5,
-		measureElement: (element) => element.getBoundingClientRect().height,
-	});
-
-	const virtualItems = virtualizer.getVirtualItems();
-
-	useEffect(() => {
-		const lastItem = virtualItems.at(-1);
-		if (!lastItem) return;
-
-		if (
-			lastItem.index >= highlights.length - 1 &&
-			canLoadMore &&
-			!isLoadingMore
-		) {
-			highlightsQuery.loadMore(20);
-		}
-	}, [
-		virtualItems,
-		highlights.length,
-		canLoadMore,
-		isLoadingMore,
-		highlightsQuery,
-	]);
-
-	if (highlightsQuery.status === "LoadingFirstPage") {
-		return (
-			<div className="flex justify-center py-12">
-				<Loader />
-			</div>
-		);
-	}
-
-	if (highlights.length === 0) {
-		if (searchQuery) {
-			return (
-				<div className="py-12 text-center">
-					<Search className="mx-auto mb-3 h-8 w-8 text-muted-foreground/50" />
-					<p className="text-sm text-muted-foreground">
-						No highlights matching "{searchQuery}"
-					</p>
-				</div>
-			);
-		}
-		return (
-			<div className="py-12 text-center">
-				<Highlighter className="mx-auto mb-3 h-8 w-8 text-muted-foreground/50" />
-				<p className="text-sm text-muted-foreground">No highlights yet</p>
-			</div>
-		);
-	}
-
 	return (
-		<div className="h-[calc(100vh-16rem)] overflow-auto" ref={parentRef}>
-			<div
-				className="relative w-full"
-				style={{ height: `${virtualizer.getTotalSize()}px` }}
+		<>
+			<SearchField label="Search highlights" search={search} />
+			<PagedList
+				empty={
+					search.query
+						? `No highlights match “${search.query}”.`
+						: profile.isOwnProfile
+							? "Text you highlight while reading will collect here."
+							: "No highlights you can see yet."
+				}
+				loadMore={loadMore}
+				status={status}
 			>
-				{virtualItems.map((virtualRow) => {
-					const isLoaderRow = virtualRow.index >= highlights.length;
-					const highlight = highlights[virtualRow.index];
-
-					return (
-						<div
-							className="absolute top-0 left-0 w-full"
-							data-index={virtualRow.index}
-							key={virtualRow.key}
-							ref={virtualizer.measureElement}
-							style={{
-								transform: `translateY(${virtualRow.start}px)`,
-							}}
-						>
-							{isLoaderRow ? (
-								canLoadMore && (
-									<div className="flex justify-center py-4">
-										<Loader />
-									</div>
-								)
-							) : highlight ? (
-								<div className="pb-2">
-									<HighlightCard highlight={highlight} />
-								</div>
-							) : null}
-						</div>
-					);
-				})}
-			</div>
-		</div>
+				{results
+					.filter((highlight) => !pendingDeletes.has(highlight._id))
+					.map((highlight) => (
+						<li key={highlight._id}>
+							<HighlightCard
+								actions={
+									profile.isOwnProfile && (
+										<HighlightActions highlight={highlight} />
+									)
+								}
+								highlight={highlight}
+							/>
+						</li>
+					))}
+			</PagedList>
+		</>
 	);
 }
 
-function BookmarksList({
-	userId,
-	searchQuery,
-	selectedTagId,
-}: {
-	userId: Id<"users">;
-	searchQuery: string;
-	selectedTagId: string | null;
-}) {
-	const parentRef = useRef<HTMLDivElement>(null);
-
-	const bookmarksQuery = usePaginatedQuery(
+function BookmarksPanel({ profile }: PanelProps) {
+	const search = useDebouncedSearch();
+	const [tagId, setTagId] = useState<string | null>(null);
+	const tags = useQuery(api.users.getUserTags, { userId: profile._id });
+	const { results, status, loadMore } = usePaginatedQuery(
 		api.users.getUserBookmarks,
 		{
-			userId,
-			...(searchQuery ? { search: searchQuery } : {}),
-			...(selectedTagId ? { tagId: selectedTagId as Id<"tags"> } : {}),
+			userId: profile._id,
+			...(search.query ? { search: search.query } : {}),
+			...(tagId ? { tagId: tagId as Id<"tags"> } : {}),
 		},
-		{ initialNumItems: 20 }
+		{ initialNumItems: PAGE_SIZE }
 	);
 
-	const bookmarks = bookmarksQuery.results ?? [];
-	const canLoadMore = bookmarksQuery.status === "CanLoadMore";
-	const isLoadingMore = bookmarksQuery.status === "LoadingMore";
+	return (
+		<>
+			<SearchField label="Search bookmarks" search={search} />
+			<TagFilterPills
+				isLoading={tags === undefined}
+				onSelectTag={setTagId}
+				selectedTagId={tagId}
+				tags={tags ?? []}
+			/>
+			<PagedList
+				empty={
+					search.query
+						? `No bookmarks match “${search.query}”.`
+						: tagId
+							? "No bookmarks with this tag."
+							: profile.isOwnProfile
+								? "Pages you save will collect here."
+								: "No bookmarks yet."
+				}
+				loadMore={loadMore}
+				status={status}
+			>
+				{results.map((bookmark) => (
+					<li key={bookmark._id}>
+						<BookmarkCard bookmark={bookmark} />
+					</li>
+				))}
+			</PagedList>
+		</>
+	);
+}
 
-	const virtualizer = useVirtualizer({
-		count: canLoadMore ? bookmarks.length + 1 : bookmarks.length,
-		getScrollElement: () => parentRef.current,
-		estimateSize: () => 110,
-		overscan: 5,
-		measureElement: (element) => element.getBoundingClientRect().height,
-	});
+function FriendsPanel({ profile }: PanelProps) {
+	const friends = useQuery(api.users.getUserFriends, { userId: profile._id });
 
-	const virtualItems = virtualizer.getVirtualItems();
-
-	useEffect(() => {
-		const lastItem = virtualItems.at(-1);
-		if (!lastItem) return;
-
-		if (
-			lastItem.index >= bookmarks.length - 1 &&
-			canLoadMore &&
-			!isLoadingMore
-		) {
-			bookmarksQuery.loadMore(20);
-		}
-	}, [
-		virtualItems,
-		bookmarks.length,
-		canLoadMore,
-		isLoadingMore,
-		bookmarksQuery,
-	]);
-
-	if (bookmarksQuery.status === "LoadingFirstPage") {
+	if (friends === undefined) {
 		return (
 			<div className="flex justify-center py-12">
 				<Loader />
 			</div>
 		);
 	}
-
-	if (bookmarks.length === 0) {
-		if (searchQuery) {
-			return (
-				<div className="py-12 text-center">
-					<Search className="mx-auto mb-3 h-8 w-8 text-muted-foreground/50" />
-					<p className="text-sm text-muted-foreground">
-						No bookmarks matching "{searchQuery}"
-					</p>
-				</div>
-			);
-		}
-		if (selectedTagId) {
-			return (
-				<div className="py-12 text-center">
-					<Bookmark className="mx-auto mb-3 h-8 w-8 text-muted-foreground/50" />
-					<p className="text-sm text-muted-foreground">
-						No bookmarks with this tag
-					</p>
-				</div>
-			);
-		}
+	if (friends.length === 0) {
 		return (
-			<div className="py-12 text-center">
-				<Bookmark className="mx-auto mb-3 h-8 w-8 text-muted-foreground/50" />
-				<p className="text-sm text-muted-foreground">No bookmarks yet</p>
-			</div>
+			<p className="py-12 text-center text-sm text-muted-foreground">
+				No friends to show yet.
+			</p>
+		);
+	}
+	return (
+		<ul className="divide-y divide-border/60">
+			{friends.map((friend) => (
+				<PersonRow key={friend._id} person={friend} />
+			))}
+		</ul>
+	);
+}
+
+interface PagedListProps {
+	status: PaginationStatus;
+	loadMore: (count: number) => void;
+	empty: string;
+	children: ReactNode[];
+}
+
+/**
+ * Loads the next page as the end of the list scrolls near. Pages are filtered
+ * by visibility after they are read, so one may come back empty while more
+ * remain; the list only counts as empty once it is exhausted.
+ */
+function PagedList({ status, loadMore, empty, children }: PagedListProps) {
+	const endRef = useRef<HTMLDivElement>(null);
+
+	useEffect(() => {
+		const end = endRef.current;
+		if (!end || status !== "CanLoadMore") return;
+		const observer = new IntersectionObserver(
+			([entry]) => {
+				if (entry?.isIntersecting) loadMore(PAGE_SIZE);
+			},
+			{ rootMargin: "400px" }
+		);
+		observer.observe(end);
+		return () => observer.disconnect();
+	}, [status, loadMore]);
+
+	if (status === "Exhausted" && children.length === 0) {
+		return (
+			<p className="py-12 text-center text-sm text-muted-foreground">{empty}</p>
 		);
 	}
 
 	return (
-		<div className="h-[calc(100vh-16rem)] overflow-auto" ref={parentRef}>
-			<div
-				className="relative w-full"
-				style={{ height: `${virtualizer.getTotalSize()}px` }}
-			>
-				{virtualItems.map((virtualRow) => {
-					const isLoaderRow = virtualRow.index >= bookmarks.length;
-					const bookmark = bookmarks[virtualRow.index];
-
-					return (
-						<div
-							className="absolute top-0 left-0 w-full"
-							data-index={virtualRow.index}
-							key={virtualRow.key}
-							ref={virtualizer.measureElement}
-							style={{
-								transform: `translateY(${virtualRow.start}px)`,
-							}}
-						>
-							{isLoaderRow ? (
-								canLoadMore && (
-									<div className="flex justify-center py-4">
-										<Loader />
-									</div>
-								)
-							) : bookmark ? (
-								<div className="pb-2">
-									<BookmarkCard bookmark={bookmark} />
-								</div>
-							) : null}
-						</div>
-					);
-				})}
+		<>
+			<ul className="space-y-2">{children}</ul>
+			<div className="flex min-h-px justify-center" ref={endRef}>
+				{status !== "Exhausted" && (
+					<div className="py-8">
+						<Loader />
+					</div>
+				)}
 			</div>
-		</div>
+		</>
+	);
+}
+
+interface DebouncedSearch {
+	input: string;
+	query: string;
+	setInput: (value: string) => void;
+}
+
+function useDebouncedSearch(): DebouncedSearch {
+	const [input, setInput] = useState("");
+	const [query, setQuery] = useState("");
+
+	useEffect(() => {
+		const timer = setTimeout(() => setQuery(input.trim()), 250);
+		return () => clearTimeout(timer);
+	}, [input]);
+
+	return { input, query, setInput };
+}
+
+function SearchField({
+	label,
+	search,
+}: {
+	label: string;
+	search: DebouncedSearch;
+}) {
+	return (
+		<search className="relative mb-4 block">
+			<Search
+				aria-hidden="true"
+				className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
+			/>
+			<Input
+				aria-label={label}
+				className="bg-muted/30 pl-9"
+				onChange={(event) => search.setInput(event.target.value)}
+				placeholder={label}
+				type="search"
+				value={search.input}
+			/>
+		</search>
 	);
 }

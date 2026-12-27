@@ -1,366 +1,457 @@
 /**
- * Comment panel for viewing and adding comments on highlights.
- * Shows when clicking a highlight or a margin annotation.
+ * A highlight's notes, shown beside it.
  */
 
-import type { ActiveHighlight } from "@gloss/anchoring";
-
-import { For, Show, createEffect, createSignal, on } from "solid-js";
-
-import type { Id } from "../../../convex/_generated/dataModel";
-import type { Comment, Friend } from "../utils/messages";
+import type { HighlightManager } from "@gloss/anchoring";
 
 import {
-	type CommentThread,
-	buildCommentTree,
-	formatRelativeTime,
-	renderMarkdown,
-} from "./comment-utils";
-import { useDismissHandlers } from "./use-dismiss";
-import { getDefaultPlacement, useFloating } from "./use-floating";
+	createEffect,
+	createMemo,
+	createSignal,
+	For,
+	on,
+	onCleanup,
+	Match,
+	onMount,
+	Show,
+	Switch,
+} from "solid-js";
 
-interface CommentPanelProps {
-	highlight: ActiveHighlight | null;
-	element: HTMLElement | null;
-	isOwner: boolean;
-	currentUserId: Id<"users"> | null;
-	comments: Comment[];
-	visible: boolean;
-	onCreateComment: (
-		content: string,
-		mentions: Id<"users">[],
-		parentId?: Id<"comments">
-	) => void;
-	onDeleteComment: (commentId: Id<"comments">) => void;
-	onDeleteHighlight: () => void;
-	onSearchFriends: (query: string) => void;
-	onClose: () => void;
-	onSetVisible: (visible: boolean) => void;
-	mentionResultsRef?: (fn: SetMentionResultsFn) => void;
+import type { Id } from "../../../convex/_generated/dataModel";
+import type { Comment } from "../utils/messages";
+
+import { WEB_URL } from "../utils/env";
+import {
+	audienceOf,
+	audiences,
+	canRemoveCopy,
+	type CopyStatus,
+	copyStatus,
+} from "./audience";
+import { CommentContent } from "./comment-content";
+import {
+	buildCommentTree,
+	type CommentThread,
+	formatRelativeTime,
+} from "./format";
+import { chooseSide, getAnchor, placeBox, type Side } from "./geometry";
+import { CloseIcon, TrashIcon } from "./icons";
+import { NoteInput } from "./note-input";
+import { detailsOf, isUnsaved, type PageSession } from "./session";
+import {
+	comments,
+	currentUserId,
+	drafts,
+	type OpenPanel,
+	panel,
+	placements,
+	setPanel,
+	userSettings,
+	viewport,
+} from "./store";
+
+const CURIUS_URL = "https://curius.app";
+const WIDTH = 300;
+const MIN_WIDTH = 240;
+/** Room to look for beside the text, whatever the thread's current length. */
+const TYPICAL_HEIGHT = 200;
+const MAX_REPLY_DEPTH = 2;
+
+interface PanelContext {
+	manager: HighlightManager;
+	session: PageSession;
+	onSignIn: () => void;
 }
 
-export function CommentPanel(props: CommentPanelProps) {
-	// oxlint-disable-next-line no-unassigned-vars -- Solid ref pattern: assigned via ref={panelRef}
-	let panelRef!: HTMLDivElement;
-	// oxlint-disable-next-line no-unassigned-vars -- Solid ref pattern: assigned via ref={textareaRef}
-	let textareaRef!: HTMLTextAreaElement;
-
-	const [replyingTo, setReplyingTo] = createSignal<Id<"comments"> | null>(null);
-	const [mentionFriends, setMentionFriends] = createSignal<Friend[]>([]);
-	const [mentionSelectedIndex, setMentionSelectedIndex] = createSignal(0);
-	const [showMentions, setShowMentions] = createSignal(false);
-	const [submitting, setSubmitting] = createSignal(false);
-
-	let mentionStartPos = -1;
-
-	const floating = useFloating({
-		placement: getDefaultPlacement(),
-		offsetDistance: 16,
-		viewportPadding: 16,
-		enableFlip: true,
-		fallbackPlacements: ["left", "bottom", "top"],
-	});
-
-	const dismiss = useDismissHandlers(
-		() => panelRef ?? null,
-		() => props.onSetVisible(false)
-	);
-
-	// Attach floating + dismiss when visible and element is set
-	createEffect(() => {
-		if (props.visible && props.element && panelRef) {
-			floating.attach(props.element, panelRef);
-			dismiss.setup();
-		}
-	});
-
-	// Clean up when visibility changes to false
-	createEffect(
-		on(
-			() => props.visible,
-			(visible, prevVisible) => {
-				if (!visible && prevVisible) {
-					floating.detach();
-					dismiss.teardown();
-					setReplyingTo(null);
-					setShowMentions(false);
-					props.onClose();
-				}
-			}
-		)
-	);
-
-	/** Set mention search results from parent. */
-	function setMentionResults(friends: Friend[]) {
-		setMentionFriends(friends);
-		setMentionSelectedIndex(0);
-		setShowMentions(friends.length > 0);
-	}
-
-	// Expose setMentionResults for parent to call via ref callback pattern
-	if (props.mentionResultsRef) {
-		props.mentionResultsRef(setMentionResults);
-	}
-
-	function focusInput() {
-		// Small delay to let DOM update
-		queueMicrotask(() => {
-			textareaRef?.focus();
-		});
-	}
-
-	function onInputKeydown(e: KeyboardEvent) {
-		if (showMentions() && mentionFriends().length > 0) {
-			if (e.key === "ArrowDown") {
-				e.preventDefault();
-				setMentionSelectedIndex(
-					Math.min(mentionSelectedIndex() + 1, mentionFriends().length - 1)
-				);
-				return;
-			}
-			if (e.key === "ArrowUp") {
-				e.preventDefault();
-				setMentionSelectedIndex(Math.max(mentionSelectedIndex() - 1, 0));
-				return;
-			}
-			if (e.key === "Enter" || e.key === "Tab") {
-				e.preventDefault();
-				const friend = mentionFriends()[mentionSelectedIndex()];
-				if (friend) selectMention(friend);
-				return;
-			}
-			if (e.key === "Escape") {
-				setShowMentions(false);
-				return;
-			}
-		}
-
-		if (e.key === "Enter" && !e.shiftKey) {
-			e.preventDefault();
-			const textarea = e.target as HTMLTextAreaElement;
-			const content = textarea.value.trim();
-			if (!content) return;
-
-			setSubmitting(true);
-			const mentions = extractMentionIds(content, mentionFriends());
-
-			props.onCreateComment(content, mentions, replyingTo() ?? undefined);
-
-			textarea.value = "";
-			setReplyingTo(null);
-			setSubmitting(false);
-		}
-	}
-
-	function onInputChange(e: Event) {
-		const textarea = e.target as HTMLTextAreaElement;
-		const value = textarea.value;
-		const cursorPos = textarea.selectionStart || 0;
-		const before = value.slice(0, cursorPos);
-		const lastAt = before.lastIndexOf("@");
-
-		if (lastAt !== -1) {
-			const query = before.slice(lastAt + 1);
-			if (!query.includes(" ")) {
-				mentionStartPos = lastAt;
-				props.onSearchFriends(query);
-				return;
-			}
-		}
-
-		setShowMentions(false);
-	}
-
-	function selectMention(friend: Friend) {
-		if (!textareaRef) return;
-
-		const before = textareaRef.value.slice(0, mentionStartPos);
-		const after = textareaRef.value.slice(textareaRef.selectionStart || 0);
-		const mention = `@${friend.name} `;
-		textareaRef.value = before + mention + after;
-
-		const newPos = before.length + mention.length;
-		textareaRef.setSelectionRange(newPos, newPos);
-		textareaRef.focus();
-		setShowMentions(false);
-	}
-
-	function extractMentionIds(
-		content: string,
-		friends: Friend[]
-	): Id<"users">[] {
-		const mentionRegex = /@(\w+)/g;
-		const mentions: Id<"users">[] = [];
-		for (const match of content.matchAll(mentionRegex)) {
-			const name = match[1];
-			const friend = friends.find(
-				(f) => f.name?.toLowerCase() === name?.toLowerCase()
-			);
-			if (friend) mentions.push(friend._id);
-		}
-		return [...new Set(mentions)];
-	}
-
-	function renderThread(thread: CommentThread, depth: number) {
-		const { comment, replies } = thread;
-		const isOwn = () => props.currentUserId === comment.authorId;
-		const authorName = () =>
-			isOwn() ? "You" : comment.author?.name || "Someone";
-
-		return (
-			<>
-				<div
-					class={`gloss-comment ${depth > 0 ? "gloss-comment-reply" : ""}`}
-					style={{ "margin-left": `${Math.min(depth, 2) * 16}px` }}
-				>
-					<div class="gloss-comment-author">
-						<span>
-							{authorName()} {"\u00B7"}{" "}
-							{formatRelativeTime(comment._creationTime)}
-						</span>
-						<span class="gloss-comment-actions">
-							<Show when={depth < 2}>
-								<button
-									type="button"
-									class="gloss-action-btn"
-									onClick={() => {
-										setReplyingTo(comment._id);
-										focusInput();
-									}}
-								>
-									Reply
-								</button>
-							</Show>
-							<Show when={isOwn()}>
-								<button
-									type="button"
-									class="gloss-action-btn gloss-delete"
-									onClick={() => props.onDeleteComment(comment._id)}
-								>
-									Delete
-								</button>
-							</Show>
-						</span>
-					</div>
-					<div
-						class="gloss-comment-content"
-						innerHTML={renderMarkdown(comment.content)}
-					/>
-				</div>
-				<For each={replies}>{(r) => renderThread(r, depth + 1)}</For>
-			</>
-		);
-	}
-
+export function CommentPanel(props: PanelContext) {
 	return (
-		<Show when={props.visible && props.highlight}>
-			<div
-				ref={panelRef}
-				id="gloss-comment-panel"
-				class="gloss-comment-panel-host"
-			>
-				<div class="gloss-panel">
-					{/* Header */}
-					<div class="gloss-panel-header">
-						<span class="gloss-header-info">
-							{props.isOwner
-								? "You"
-								: (props.highlight?.highlight.metadata?.userName as string) ||
-									"Someone"}
-							{props.highlight?.highlight.metadata?.createdAt
-								? ` \u00B7 ${formatRelativeTime(
-										props.highlight.highlight.metadata.createdAt as string
-									)}`
-								: ""}
-						</span>
-						<Show when={props.isOwner}>
-							<button
-								type="button"
-								class="gloss-delete-highlight-btn"
-								title="Delete highlight"
-								onClick={() => {
-									props.onDeleteHighlight();
-									props.onSetVisible(false);
-								}}
-							>
-								<svg
-									width="14"
-									height="14"
-									viewBox="0 0 24 24"
-									fill="none"
-									stroke="currentColor"
-									stroke-width="2"
-									stroke-linecap="round"
-									stroke-linejoin="round"
-								>
-									<path d="M3 6h18" />
-									<path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" />
-									<path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
-								</svg>
-							</button>
-						</Show>
-					</div>
-
-					{/* Comments list */}
-					<div class="gloss-comments-list">
-						<For each={buildCommentTree(props.comments)}>
-							{(thread) => renderThread(thread, 0)}
-						</For>
-					</div>
-
-					{/* Input area */}
-					<div class="gloss-input-area">
-						<Show when={replyingTo()}>
-							<div class="gloss-reply-indicator">
-								<span>Replying to comment</span>
-								<button
-									type="button"
-									class="gloss-reply-cancel"
-									onClick={() => setReplyingTo(null)}
-								>
-									{"\u00D7"}
-								</button>
-							</div>
-						</Show>
-						<textarea
-							ref={textareaRef}
-							placeholder={
-								replyingTo() ? "Write a reply..." : "Write a note..."
-							}
-							rows="1"
-							disabled={submitting()}
-							onKeyDown={onInputKeydown}
-							onInput={onInputChange}
-						/>
-						<Show when={showMentions() && mentionFriends().length > 0}>
-							<div class="gloss-mention-dropdown">
-								<For each={mentionFriends()}>
-									{(f, i) => (
-										<div
-											class={`gloss-mention-item ${i() === mentionSelectedIndex() ? "selected" : ""}`}
-											role="option"
-											aria-selected={i() === mentionSelectedIndex()}
-											onClick={() => selectMention(f)}
-											onKeyDown={(e: KeyboardEvent) => {
-												if (e.key === "Enter" || e.key === " ") {
-													e.preventDefault();
-													selectMention(f);
-												}
-											}}
-										>
-											{f.name || "Unknown"}
-										</div>
-									)}
-								</For>
-							</div>
-						</Show>
-						<span class="gloss-hint">{"\u21B5"} to send</span>
-					</div>
-				</div>
-			</div>
+		<Show when={panel()}>
+			{(open) => (
+				<Panel
+					open={open()}
+					manager={props.manager}
+					session={props.session}
+					onSignIn={props.onSignIn}
+				/>
+			)}
 		</Show>
 	);
 }
 
-// Re-export the setMentionResults type for content.ts
-export type SetMentionResultsFn = (friends: Friend[]) => void;
+function Panel(props: PanelContext & { open: OpenPanel }) {
+	// oxlint-disable-next-line no-unassigned-vars -- assigned by ref={root}
+	let root!: HTMLDivElement;
+	let input: HTMLTextAreaElement | undefined;
+	const [replyingTo, setReplyingTo] = createSignal<Comment | null>(null);
+	const [height, setHeight] = createSignal(140);
+	const [position, setPosition] = createSignal<{
+		left: number;
+		top: number;
+		width: number;
+	} | null>(null);
+	/** Where it was put, and for which highlight and window width. */
+	let placed: { id: string; viewWidth: number; side: Side } | null = null;
+
+	const id = () => props.open.highlightId;
+	const details = createMemo(() => {
+		placements();
+		const highlight = props.manager
+			.getAll()
+			.find((candidate) => candidate.id === id());
+		return highlight && detailsOf(highlight);
+	});
+	const copy = () => details()?.copy ?? {};
+	const status = () => {
+		const visibility = details()?.visibility;
+		return visibility ? copyStatus(visibility, copy()) : null;
+	};
+	const isCurius = () => details()?.curius !== undefined;
+	const isOwn = () =>
+		isUnsaved(id()) ||
+		(details()?.serverId !== undefined &&
+			details()?.userId === currentUserId());
+	const notes = () => comments().get(id()) ?? [];
+	const close = () => setPanel(null);
+
+	createEffect(
+		on(id, (current, previous) => {
+			props.manager.setEmphasis("active", current);
+			// Being saved gives a highlight a new id without it changing.
+			if (previous === undefined || !isUnsaved(previous)) setReplyingTo(null);
+			if (!(isUnsaved(current) || isCurius())) {
+				void props.session.refreshNotes(current);
+			}
+		})
+	);
+
+	const returnFocusTo = document.activeElement;
+	onCleanup(() => {
+		props.manager.setEmphasis("active", null);
+		if (returnFocusTo instanceof HTMLElement && returnFocusTo.isConnected) {
+			returnFocusTo.focus({ preventScroll: true });
+		}
+	});
+
+	onMount(() => {
+		const observer = new ResizeObserver(() => setHeight(root.offsetHeight));
+		observer.observe(root);
+		onCleanup(() => observer.disconnect());
+	});
+
+	createEffect(() => {
+		viewport();
+		placements();
+		const anchor = getAnchor(props.manager, id(), { index: props.open.line });
+		// Mid re-render the text can be gone for a moment; stay put.
+		if (!anchor) return;
+		const { line } = anchor;
+		const onScreen = line.bottom > 0 && line.top < window.innerHeight;
+		const inUse =
+			root.matches(":focus-within, :hover") || drafts.get(id())?.text;
+		// Not before it was first shown: opening from the popup scrolls to it.
+		if (!(onScreen || inUse) && position()) {
+			close();
+			return;
+		}
+		const viewWidth = document.documentElement.clientWidth;
+		if (placed?.id !== id() || placed.viewWidth !== viewWidth) {
+			const size = {
+				minWidth: MIN_WIDTH,
+				width: WIDTH,
+				height: TYPICAL_HEIGHT,
+			};
+			placed = { id: id(), viewWidth, side: chooseSide(anchor, size) };
+		}
+		setPosition(
+			placeBox(placed.side, anchor, { width: WIDTH, height: height() })
+		);
+	});
+
+	return (
+		<div
+			ref={root}
+			id="gloss-comment-panel"
+			class="gloss-panel"
+			// oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- <dialog> closes and moves focus on its own terms
+			role="dialog"
+			aria-label={`Highlight by ${isOwn() ? "you" : (details()?.userName ?? "someone")}`}
+			tabIndex={-1}
+			style={{
+				width: `${position()?.width ?? WIDTH}px`,
+				left: `${position()?.left ?? 0}px`,
+				top: `${position()?.top ?? 0}px`,
+				// Not `visibility`, which would keep the note field from taking focus.
+				opacity: position() ? undefined : 0,
+			}}
+			on:keydown={(event: KeyboardEvent) => {
+				if (event.key === "Escape") close();
+			}}
+		>
+			<header class="gloss-panel-header">
+				<div class="gloss-panel-title">
+					<strong>{isOwn() ? "You" : details()?.userName}</strong>
+					<Show when={details()?.createdAt}>
+						{(createdAt) => (
+							<time title={new Date(createdAt()).toLocaleString()}>
+								{formatRelativeTime(createdAt())}
+							</time>
+						)}
+					</Show>
+				</div>
+				<Show when={isOwn() && details()?.visibility}>
+					{(visibility) => (
+						<select
+							class="gloss-visibility"
+							aria-label="Who can see this highlight"
+							value={audienceOf(visibility(), copy(), userSettings())}
+							on:change={(event) => {
+								const chosen = audiences(userSettings()).find(
+									(audience) => audience.id === event.currentTarget.value
+								);
+								if (chosen) void props.session.setAudience(id(), chosen);
+							}}
+						>
+							<For each={audiences(userSettings())}>
+								{(audience) => (
+									<option value={audience.id}>{audience.label}</option>
+								)}
+							</For>
+						</select>
+					)}
+				</Show>
+				<Show when={isOwn()}>
+					<DeleteButton
+						label={
+							canRemoveCopy(copy(), userSettings())
+								? "Delete from Gloss and Curius"
+								: "Delete"
+						}
+						onDelete={() => void props.session.remove(id())}
+					/>
+				</Show>
+				<button
+					type="button"
+					class="gloss-icon-button"
+					aria-label="Close"
+					on:click={close}
+				>
+					<CloseIcon />
+				</button>
+			</header>
+			<CopyNote
+				status={isOwn() ? status() : null}
+				onRemove={
+					canRemoveCopy(copy(), userSettings())
+						? () =>
+								void props.session.removeCuriusCopy(id() as Id<"highlights">)
+						: undefined
+				}
+			/>
+
+			<Show when={notes().length > 0}>
+				<div class="gloss-notes">
+					<For each={buildCommentTree(notes())}>
+						{(thread) => (
+							<Thread
+								thread={thread}
+								depth={0}
+								canDeleteAny={isOwn()}
+								onReply={(comment) => {
+									setReplyingTo(comment);
+									input?.focus();
+								}}
+								onDelete={(comment) =>
+									void props.session.deleteNote(id(), comment._id)
+								}
+							/>
+						)}
+					</For>
+				</div>
+			</Show>
+
+			<Show when={comments().get(id()) === null}>
+				<p class="gloss-panel-message">Loading notes\u2026</p>
+			</Show>
+
+			<Show when={isCurius()}>
+				<p class="gloss-panel-message">
+					{details()?.userName} is on Curius, so a reply here wouldn't reach
+					them.{" "}
+					<a
+						href={new URL(details()?.curius?.handle ?? "", CURIUS_URL).href}
+						target="_blank"
+						rel="noopener noreferrer"
+					>
+						Open on Curius
+					</a>
+					{" \u00B7 "}
+					<a
+						href={new URL("/friends#curius", WEB_URL).href}
+						target="_blank"
+						rel="noopener noreferrer"
+					>
+						Invite to Gloss
+					</a>
+				</p>
+			</Show>
+			<Show when={!(isCurius() || currentUserId())}>
+				<p class="gloss-panel-message">
+					<button
+						type="button"
+						class="gloss-text-button"
+						on:click={() => props.onSignIn()}
+					>
+						Sign in
+					</button>{" "}
+					to add a note.
+				</p>
+			</Show>
+			<Show when={!isCurius() && currentUserId()}>
+				<NoteInput
+					highlightId={id()}
+					waiting={isUnsaved(id())}
+					focus={props.open.focusInput}
+					replyingTo={replyingTo() && (replyingTo()?.author?.name ?? "someone")}
+					onCancelReply={() => setReplyingTo(null)}
+					onSearchFriends={(query) => props.session.searchFriends(query)}
+					onSend={async (content, mentions) => {
+						const problem = await props.session.addNote(
+							id(),
+							content,
+							mentions,
+							replyingTo()?._id
+						);
+						if (!problem) setReplyingTo(null);
+						return problem;
+					}}
+					inputRef={(element) => {
+						input = element;
+					}}
+				/>
+			</Show>
+		</div>
+	);
+}
+
+/** Whether a highlight is on Curius too. */
+function CopyNote(props: { status: CopyStatus; onRemove?: () => void }) {
+	return (
+		<Switch>
+			<Match when={props.status === "waiting"}>
+				<p class="gloss-copy-note">Waiting to go to Curius</p>
+			</Match>
+			<Match when={props.status === "sent"}>
+				<p class="gloss-copy-note">Also on Curius</p>
+			</Match>
+			<Match when={props.status === "left-behind"}>
+				<p class="gloss-copy-note">
+					This is still on Curius.
+					<Show when={props.onRemove}>
+						{(remove) => (
+							<button
+								type="button"
+								class="gloss-text-button"
+								on:click={() => remove()()}
+							>
+								Remove it there
+							</button>
+						)}
+					</Show>
+				</p>
+			</Match>
+		</Switch>
+	);
+}
+
+/** Asks once more, in place, because deleting takes everyone's notes along. */
+function DeleteButton(props: { label: string; onDelete: () => void }) {
+	const [confirming, setConfirming] = createSignal(false);
+	return (
+		<Show
+			when={confirming()}
+			fallback={
+				<button
+					type="button"
+					class="gloss-icon-button"
+					aria-label="Delete highlight"
+					title="Delete highlight"
+					on:click={() => setConfirming(true)}
+				>
+					<TrashIcon />
+				</button>
+			}
+		>
+			<button
+				ref={(element) => queueMicrotask(() => element.focus())}
+				type="button"
+				aria-label={`Confirm: ${props.label === "Delete" ? "delete highlight" : props.label}`}
+				class="gloss-text-button gloss-danger"
+				on:blur={() => setConfirming(false)}
+				on:click={() => props.onDelete()}
+			>
+				{props.label}?
+			</button>
+		</Show>
+	);
+}
+
+function Thread(props: {
+	thread: CommentThread;
+	depth: number;
+	canDeleteAny: boolean;
+	onReply: (comment: Comment) => void;
+	onDelete: (comment: Comment) => void;
+}) {
+	const comment = () => props.thread.comment;
+	const isMine = () => comment().authorId === currentUserId();
+	return (
+		<>
+			<article
+				class="gloss-note"
+				style={{ "margin-left": `${props.depth * 14}px` }}
+			>
+				<header class="gloss-note-header">
+					<strong>
+						{isMine() ? "You" : (comment().author?.name ?? "Someone")}
+					</strong>
+					<time title={new Date(comment()._creationTime).toLocaleString()}>
+						{formatRelativeTime(comment()._creationTime)}
+					</time>
+					<span class="gloss-note-actions">
+						<Show when={currentUserId() && props.depth < MAX_REPLY_DEPTH}>
+							<button
+								type="button"
+								class="gloss-text-button"
+								on:click={() => props.onReply(comment())}
+							>
+								Reply
+							</button>
+						</Show>
+						<Show when={isMine() || props.canDeleteAny}>
+							<button
+								type="button"
+								class="gloss-text-button"
+								aria-label="Delete note"
+								on:click={() => props.onDelete(comment())}
+							>
+								Delete
+							</button>
+						</Show>
+					</span>
+				</header>
+				<CommentContent comment={comment()} />
+			</article>
+			<For each={props.thread.replies}>
+				{(reply) => (
+					<Thread
+						thread={reply}
+						depth={props.depth + 1}
+						canDeleteAny={props.canDeleteAny}
+						onReply={props.onReply}
+						onDelete={props.onDelete}
+					/>
+				)}
+			</For>
+		</>
+	);
+}

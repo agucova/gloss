@@ -6,7 +6,7 @@ import { api } from "./_generated/api";
 import { hashUrl } from "./lib/url";
 import schema from "./schema";
 
-const modules = import.meta.glob("./**/!(*.test).*s");
+const modules = import.meta.glob(["./**/*.ts", "./**/*.js", "!./**/*.test.ts"]);
 
 function setupTest() {
 	const t = convexTest(schema, modules);
@@ -270,7 +270,8 @@ describe("highlights", () => {
 			url,
 		});
 
-		const texts = results.map((h: { text: string }) => h.text);
+		if (!Array.isArray(results)) throw new Error("Expected a list");
+		const texts = results.map((h) => h.text);
 		expect(texts).toContain("public highlight");
 		expect(texts).not.toContain("private highlight");
 	});

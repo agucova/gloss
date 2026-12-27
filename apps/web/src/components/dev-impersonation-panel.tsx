@@ -5,7 +5,7 @@
 // the bundle entirely.
 
 import { useNavigate } from "@tanstack/react-router";
-import { MailIcon } from "lucide-react";
+import { Mail } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 
@@ -125,7 +125,7 @@ export function DevImpersonationPanel() {
 					{magicLinkLoading ? (
 						<Loader className="mr-2 size-4" inline />
 					) : (
-						<MailIcon className="mr-2 size-4" />
+						<Mail className="mr-2 size-4" />
 					)}
 					Send magic link to {adminUser.name.split(" ")[0]}
 				</Button>

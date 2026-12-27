@@ -1,124 +1,128 @@
-import { Bookmark, Clock, Star } from "lucide-react";
+import type { ReactNode } from "react";
 
-import { formatRelativeTime, getDomain } from "./utils";
+import { Bookmark, Clock, Star } from "lucide-react";
+import { useState } from "react";
+
+import type { CuriusFields, Saved } from "./utils";
+
+import {
+	formatRelativeTime,
+	getDomain,
+	isStillOnCurius,
+	savedTime,
+} from "./utils";
 
 export interface BookmarkTag {
-	_id?: string;
-	id?: string;
+	_id: string;
 	name: string;
-	color: string | null;
+	color?: string | null;
 	isSystem: boolean;
 }
 
 export interface BookmarkCardProps {
-	bookmark: {
-		_id?: string;
-		id?: string;
-		url: string;
-		title?: string | null;
-		description?: string | null;
-		favicon?: string | null;
-		createdAt?: Date | string;
-		_creationTime?: number;
-		tags?: BookmarkTag[];
-	};
+	bookmark: Saved &
+		CuriusFields & {
+			url: string;
+			title?: string | null;
+			description?: string | null;
+			favicon?: string | null;
+			tags?: BookmarkTag[];
+		};
+	/** Controls shown beside the link, for bookmarks the viewer owns. */
+	actions?: ReactNode;
 }
 
-export function BookmarkCard({ bookmark }: BookmarkCardProps) {
+export function BookmarkCard({ bookmark, actions }: BookmarkCardProps) {
 	const domain = getDomain(bookmark.url);
-	const title = bookmark.title || domain;
 	const tags = bookmark.tags ?? [];
 
 	return (
-		<a
-			className="group flex items-start gap-3 rounded-md px-4 py-3 transition-colors hover:bg-muted/50"
-			href={bookmark.url}
-			rel="noopener noreferrer"
-			target="_blank"
-		>
-			{bookmark.favicon ? (
-				<img
-					alt=""
-					className="mt-0.5 h-4 w-4 shrink-0 rounded-sm"
-					height={16}
-					onError={(e) => {
-						const img = e.currentTarget;
-						img.style.display = "none";
-						const fallback = img.nextElementSibling as HTMLElement | null;
-						if (fallback) fallback.style.display = "";
-					}}
-					src={bookmark.favicon}
-					width={16}
-				/>
-			) : null}
-			<Bookmark
-				className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground/40"
-				style={bookmark.favicon ? { display: "none" } : undefined}
-			/>
-			<div className="min-w-0 flex-1">
-				<h3 className="truncate text-sm font-medium text-foreground">
-					{title}
-				</h3>
-				{bookmark.description && (
-					<p className="mt-0.5 line-clamp-1 text-sm text-muted-foreground/80">
-						{bookmark.description}
-					</p>
-				)}
-				<div className="mt-1.5 flex items-center gap-2 text-xs text-muted-foreground/60">
-					<span className="min-w-0 truncate">{domain}</span>
-					<span className="shrink-0">·</span>
-					<span className="shrink-0">
-						{formatRelativeTime(
-							bookmark.createdAt ?? bookmark._creationTime ?? Date.now()
-						)}
-					</span>
-				</div>
-				{tags.length > 0 && (
-					<div className="mt-2 flex items-center gap-1.5 overflow-hidden">
-						{tags.slice(0, 3).map((tag) => (
-							<TagIndicator key={tag._id ?? tag.id ?? tag.name} tag={tag} />
+		<article className="group flex items-start gap-2 rounded-md px-4 py-3 transition-colors focus-within:bg-muted/50 hover:bg-muted/50">
+			<a
+				className="flex min-w-0 flex-1 items-start gap-3 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+				href={bookmark.url}
+				rel="noopener noreferrer"
+				target="_blank"
+			>
+				<Favicon key={bookmark.favicon} src={bookmark.favicon} />
+				<div className="min-w-0 flex-1">
+					<h3 className="truncate text-sm font-medium text-foreground">
+						{bookmark.title || domain}
+					</h3>
+					{bookmark.description && (
+						<p className="mt-0.5 line-clamp-1 text-sm text-muted-foreground">
+							{bookmark.description}
+						</p>
+					)}
+					<div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+						<span className="min-w-0 truncate">{domain}</span>
+						<span aria-hidden="true">·</span>
+						<span>{formatRelativeTime(savedTime(bookmark))}</span>
+						{/* Imports were always there, so only their menu says it. */}
+						{bookmark.importSource !== "curius" &&
+							isStillOnCurius(bookmark) && (
+								<>
+									<span aria-hidden="true">·</span>
+									<span className="shrink-0">Still on Curius</span>
+								</>
+							)}
+						{tags.map((tag) => (
+							<TagIndicator key={tag._id} tag={tag} />
 						))}
-						{tags.length > 3 && (
-							<span className="shrink-0 text-xs text-muted-foreground/50">
-								+{tags.length - 3}
-							</span>
-						)}
 					</div>
-				)}
-			</div>
-		</a>
+				</div>
+			</a>
+			{actions}
+		</article>
+	);
+}
+
+function Favicon({ src }: { src?: string | null }) {
+	const [failed, setFailed] = useState(false);
+	if (!src || failed) {
+		return (
+			<Bookmark className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground/40" />
+		);
+	}
+	return (
+		<img
+			alt=""
+			className="mt-0.5 h-4 w-4 shrink-0 rounded-sm"
+			height={16}
+			loading="lazy"
+			onError={() => setFailed(true)}
+			referrerPolicy="no-referrer"
+			src={src}
+			width={16}
+		/>
 	);
 }
 
 function TagIndicator({ tag }: { tag: BookmarkTag }) {
-	const isFavorites = tag.name === "favorites";
-	const isToRead = tag.name === "to-read";
-
-	if (tag.isSystem) {
-		if (isFavorites) {
-			return (
-				<Star
-					className="h-3 w-3"
-					fill={tag.color ?? "currentColor"}
-					style={{ color: tag.color ?? undefined }}
-				/>
-			);
-		}
-		if (isToRead) {
-			return (
-				<Clock className="h-3 w-3" style={{ color: tag.color ?? undefined }} />
-			);
-		}
-		return null;
-	}
-
-	return (
-		<span className="flex items-center gap-1 text-xs text-muted-foreground/60">
-			<span
-				className="h-1.5 w-1.5 shrink-0 rounded-full"
-				style={{ backgroundColor: tag.color ?? "currentColor" }}
+	const color = tag.color ?? "currentColor";
+	if (tag.name === "favorites") {
+		return (
+			<Star
+				aria-label="Favorite"
+				className="h-3 w-3"
+				fill={color}
+				style={{ color }}
 			/>
-			<span className="max-w-16 truncate">{tag.name}</span>
+		);
+	}
+	if (tag.name === "to-read") {
+		return (
+			<Clock aria-label="Read later" className="h-3 w-3" style={{ color }} />
+		);
+	}
+	return (
+		<span className="flex items-center gap-1">
+			<span
+				aria-hidden="true"
+				className="h-1.5 w-1.5 shrink-0 rounded-full"
+				style={{ backgroundColor: color }}
+			/>
+			<span className="max-w-32 truncate">{tag.name}</span>
 		</span>
 	);
 }

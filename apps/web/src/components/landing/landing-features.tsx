@@ -5,7 +5,7 @@ const basics = [
 		n: "01",
 		dot: "bg-highlight-own",
 		heading: "Highlight anything.",
-		body: "Select text on any page. Gloss saves the highlight the moment you let go.",
+		body: "Select text on any page and press Highlight. It is there again when you come back.",
 	},
 	{
 		n: "02",
@@ -17,7 +17,7 @@ const basics = [
 		n: "03",
 		dot: "bg-highlight-friend-b",
 		heading: "See your friends.",
-		body: "Your friends' highlights show up in the margin of pages you both read.",
+		body: "Open a page a friend has marked and their highlights are already on it.",
 	},
 	{
 		n: "04",
@@ -66,14 +66,14 @@ export function LandingFeatures() {
 					</h3>
 					<p className="max-w-[52ch] text-[15px] leading-relaxed text-landing-ink-muted">
 						Your archive imports in one step. Friends still on Curius keep
-						showing up in your Gloss margin, so migrating doesn't mean ghosting
-						them.
+						showing up on the pages you read, so moving over doesn't cut you off
+						from them.
 					</p>
 					<Link
-						to="/login"
+						to="/connect/curius"
 						className="mt-1 self-start border-b border-landing-ink pb-[2px] text-[13px] font-medium tracking-[0.01em] text-landing-ink transition-opacity hover:opacity-70"
 					>
-						How the import works <span aria-hidden="true">→</span>
+						Bring your library <span aria-hidden="true">→</span>
 					</Link>
 				</div>
 
@@ -88,17 +88,20 @@ export function LandingFeatures() {
 						Open to your agents.
 					</h3>
 					<p className="max-w-[52ch] text-[15px] leading-relaxed text-landing-ink-muted">
-						Your library is a first-class thing, not a black box. A CLI and an
-						MCP server make it readable from the command line, or from Claude
-						and anything else that speaks MCP.
+						A CLI and an MCP server let you search your library from the command
+						line, or from Claude and anything else that speaks MCP. Their access
+						is read-only.
 					</p>
 					<pre className="mt-1 flex max-w-[40ch] flex-col gap-1.5 bg-landing-ink px-4 py-3.5 font-mono text-[12px] tracking-[0.02em]">
 						<code className="text-landing-ink-subtle">
 							{"$ gloss search "}
-							<span className="text-[#E8E2D6]">&quot;superweb&quot;</span>
+							<span className="text-landing-surface-2">
+								&quot;superweb&quot;
+							</span>
 						</code>
-						<code className="text-[#E8E2D6]">
-							3 highlights across 2 articles.
+						<code className="text-landing-ink-subtle">
+							{"$ gloss highlights "}
+							<span className="text-landing-surface-2">--format markdown</span>
 						</code>
 					</pre>
 				</div>

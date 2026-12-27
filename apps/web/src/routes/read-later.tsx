@@ -1,15 +1,10 @@
-import { createFileRoute, redirect } from "@tanstack/react-router";
+import { createFileRoute } from "@tanstack/react-router";
 
 import { ReadLaterPage } from "@/components/read-later/read-later-page";
-import { authClient } from "@/lib/auth-client";
+import { requireSession } from "@/lib/require-session";
 
 export const Route = createFileRoute("/read-later")({
 	component: ReadLaterPage,
-	beforeLoad: async () => {
-		const session = await authClient.getSession();
-		if (!session.data) {
-			throw redirect({ to: "/login" });
-		}
-		return { session: session.data };
-	},
+	beforeLoad: requireSession,
+	head: () => ({ meta: [{ title: "Read later · Gloss" }] }),
 });

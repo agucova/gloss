@@ -1,125 +1,186 @@
+import { paginationOptsValidator } from "convex/server";
 import { v } from "convex/values";
 
-import { query } from "./_generated/server";
-import { getAuthenticatedUser } from "./lib/auth";
-import { getFriendIds } from "./lib/friends";
+import type { Doc, Id } from "./_generated/dataModel";
 
-export const feedHighlights = query({
-	args: { paginationOpts: v.any() },
+import { query, type QueryCtx } from "./_generated/server";
+import { pageTitle, visibleLevels } from "./lib/audience";
+import { getAuthenticatedUser } from "./lib/auth";
+import {
+	loadSeenOnCurius,
+	sharedCuriusId,
+	withoutCurius,
+} from "./lib/curiusCopy";
+import { getFriendIds, publicUser } from "./lib/friends";
+import { clampLimit } from "./lib/limits";
+import {
+	mergeNewestFirst,
+	parseTimeCursor,
+	savedTime,
+	type TimeCursor,
+} from "./lib/recency";
+
+const EMPTY = { page: [], isDone: true, continueCursor: "" };
+const MAX_PAGE = 100;
+
+/** Friends in a stable order, which paging through ties relies on. */
+async function loadFriends(ctx: QueryCtx, userId: Id<"users">) {
+	const ids = (await getFriendIds(ctx, userId)).toSorted();
+	const friends = await Promise.all(ids.map((id) => ctx.db.get(id)));
+	return friends.filter((f) => f !== null);
+}
+
+/** One range per audience a friend may see, so private rows are never read. */
+function highlightSources(
+	ctx: QueryCtx,
+	friends: Doc<"users">[],
+	{ before }: TimeCursor
+) {
+	return friends.flatMap((friend) =>
+		(["friends", "public"] as const).map((visibility) =>
+			ctx.db
+				.query("highlights")
+				.withIndex("by_userId_visibility_savedAt", (q) =>
+					q
+						.eq("userId", friend._id)
+						.eq("visibility", visibility)
+						.lte("savedAt", before)
+				)
+				.order("desc")
+		)
+	);
+}
+
+/** The same for bookmarks, whose audience can follow a setting. */
+function bookmarkSources(
+	ctx: QueryCtx,
+	friends: Doc<"users">[],
+	{ before }: TimeCursor
+) {
+	return friends.flatMap((friend) =>
+		visibleLevels(friend, "friend").map((level) =>
+			ctx.db
+				.query("bookmarks")
+				.withIndex("by_userId_visibility_savedAt", (q) =>
+					q
+						.eq("userId", friend._id)
+						.eq("visibility", level)
+						.lte("savedAt", before)
+				)
+				.order("desc")
+		)
+	);
+}
+
+function attachUser(friends: Doc<"users">[]) {
+	const byId = new Map(friends.map((f) => [f._id, publicUser(f)]));
+	return <T extends Doc<"highlights"> | Doc<"bookmarks">>(item: T) => ({
+		...withoutCurius(item),
+		note: undefined,
+		audienceSetAt: undefined,
+		visibility: "selector" in item ? item.visibility : undefined,
+		savedAt: savedTime(item),
+		user: byId.get(item.userId) ?? null,
+	});
+}
+
+/**
+ * The homepage feed: friends' highlights and bookmarks, newest first.
+ * `hasFriends` lets the empty state tell "add someone" from "nothing yet".
+ */
+export const home = query({
+	args: { limit: v.optional(v.number()), cursor: v.optional(v.string()) },
 	handler: async (ctx, args) => {
 		const auth = await getAuthenticatedUser(ctx);
-		if (!auth) return { page: [], isDone: true, continueCursor: "" };
+		if (!auth) return { items: [], hasFriends: false, nextCursor: null };
 
-		const friendIds = await getFriendIds(ctx, auth.userId);
-		if (friendIds.length === 0)
-			return { page: [], isDone: true, continueCursor: "" };
-
-		// Query each friend's recent highlights and merge
-		const allHighlights = [];
-		for (const friendId of friendIds) {
-			const highlights = await ctx.db
-				.query("highlights")
-				.withIndex("by_userId", (q) => q.eq("userId", friendId))
-				.order("desc")
-				.take(50);
-
-			for (const h of highlights) {
-				if (h.visibility === "public" || h.visibility === "friends") {
-					allHighlights.push(h);
-				}
-			}
-		}
-
-		// Sort by creation time desc
-		allHighlights.sort((a, b) => b._creationTime - a._creationTime);
-
-		// Hydrate with user info
-		const userCache = new Map<string, unknown>();
-		const hydrated = await Promise.all(
-			allHighlights.map(async (h) => {
-				let user = userCache.get(h.userId);
-				if (!user) {
-					user = await ctx.db.get(h.userId);
-					if (user) userCache.set(h.userId, user);
-				}
-				const u = user as {
-					_id: string;
-					name: string;
-					image?: string;
-					username?: string;
-				} | null;
-				return {
-					...h,
-					user: u
-						? { _id: u._id, name: u.name, image: u.image, username: u.username }
-						: null,
-				};
-			})
+		const friends = await loadFriends(ctx, auth.userId);
+		const cursor = parseTimeCursor(args.cursor);
+		const { page, isDone, continueCursor } = await mergeNewestFirst<
+			Doc<"highlights"> | Doc<"bookmarks">
+		>(
+			[
+				...highlightSources(ctx, friends, cursor),
+				...bookmarkSources(ctx, friends, cursor),
+			],
+			clampLimit(args.limit, 20, MAX_PAGE),
+			cursor
 		);
 
-		// Manual pagination
-		const numItems = args.paginationOpts?.numItems ?? 20;
-		const page = hydrated.slice(0, numItems);
+		const seen = await loadSeenOnCurius(ctx, auth.userId);
+		const byId = new Map(friends.map((f) => [f._id, publicUser(f)]));
 		return {
-			page,
-			isDone: hydrated.length <= numItems,
-			continueCursor: "",
+			items: await Promise.all(
+				page.map(async (item) => {
+					const base = {
+						_id: item._id,
+						_creationTime: item._creationTime,
+						savedAt: savedTime(item),
+						url: item.url,
+						user: byId.get(item.userId) ?? null,
+					};
+					return "selector" in item
+						? {
+								...base,
+								kind: "highlight" as const,
+								title: await pageTitle(ctx, item, "friend"),
+								text: item.text,
+								externalId: sharedCuriusId(item, seen),
+							}
+						: {
+								...base,
+								kind: "bookmark" as const,
+								title: item.title,
+								description: item.description,
+								favicon: item.favicon,
+							};
+				})
+			),
+			hasFriends: friends.length > 0,
+			nextCursor: isDone ? null : continueCursor,
+		};
+	},
+});
+
+export const feedHighlights = query({
+	args: { paginationOpts: paginationOptsValidator },
+	handler: async (ctx, args) => {
+		const auth = await getAuthenticatedUser(ctx);
+		if (!auth) return EMPTY;
+
+		const friends = await loadFriends(ctx, auth.userId);
+		const cursor = parseTimeCursor(args.paginationOpts.cursor);
+		const result = await mergeNewestFirst(
+			highlightSources(ctx, friends, cursor),
+			clampLimit(args.paginationOpts.numItems, 20, MAX_PAGE),
+			cursor
+		);
+		const present = attachUser(friends);
+		return {
+			...result,
+			page: await Promise.all(
+				result.page.map(async (h) => ({
+					...present(h),
+					title: await pageTitle(ctx, h, "friend"),
+				}))
+			),
 		};
 	},
 });
 
 export const feedBookmarks = query({
-	args: { paginationOpts: v.any() },
+	args: { paginationOpts: paginationOptsValidator },
 	handler: async (ctx, args) => {
 		const auth = await getAuthenticatedUser(ctx);
-		if (!auth) return { page: [], isDone: true, continueCursor: "" };
+		if (!auth) return EMPTY;
 
-		const friendIds = await getFriendIds(ctx, auth.userId);
-		if (friendIds.length === 0)
-			return { page: [], isDone: true, continueCursor: "" };
-
-		const allBookmarks = [];
-		for (const friendId of friendIds) {
-			// Check friend's bookmark visibility setting
-			const friendUser = await ctx.db.get(friendId);
-			const bookmarksVisibility = friendUser?.bookmarksVisibility ?? "public";
-
-			if (bookmarksVisibility === "private") continue;
-
-			const bookmarks = await ctx.db
-				.query("bookmarks")
-				.withIndex("by_userId", (q) => q.eq("userId", friendId))
-				.order("desc")
-				.take(50);
-
-			for (const b of bookmarks) {
-				allBookmarks.push({ ...b, _friendUser: friendUser });
-			}
-		}
-
-		allBookmarks.sort((a, b) => b._creationTime - a._creationTime);
-
-		const numItems = args.paginationOpts?.numItems ?? 20;
-		const page = allBookmarks.slice(0, numItems).map((b) => {
-			const { _friendUser, ...bookmark } = b;
-			const u = _friendUser as {
-				_id: string;
-				name: string;
-				image?: string;
-				username?: string;
-			} | null;
-			return {
-				...bookmark,
-				user: u
-					? { _id: u._id, name: u.name, image: u.image, username: u.username }
-					: null,
-			};
-		});
-
-		return {
-			page,
-			isDone: allBookmarks.length <= numItems,
-			continueCursor: "",
-		};
+		const friends = await loadFriends(ctx, auth.userId);
+		const cursor = parseTimeCursor(args.paginationOpts.cursor);
+		const result = await mergeNewestFirst(
+			bookmarkSources(ctx, friends, cursor),
+			clampLimit(args.paginationOpts.numItems, 20, MAX_PAGE),
+			cursor
+		);
+		return { ...result, page: result.page.map(attachUser(friends)) };
 	},
 });

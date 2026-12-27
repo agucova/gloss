@@ -1,9 +1,8 @@
-import { Link } from "@tanstack/react-router";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
 import { LandingFooter } from "@/components/landing/landing-footer";
-import { Logo } from "@/components/logo";
+import { PaperShell } from "@/components/landing/paper-shell";
 
 interface LegalPageProps {
 	eyebrow: string;
@@ -15,49 +14,29 @@ interface LegalPageProps {
 
 export function LegalPage({ eyebrow, title, lead, content }: LegalPageProps) {
 	return (
-		<div
-			className="relative min-h-screen w-full text-landing-ink"
-			style={{ colorScheme: "light" }}
-		>
-			<div
-				aria-hidden="true"
-				className="fixed inset-0 -z-10 bg-landing-surface"
-			/>
-			<div className="mx-auto flex min-h-screen w-full max-w-[720px] flex-col px-6 py-12 sm:px-10 sm:py-16">
-				<Link
-					to="/"
-					aria-label="Gloss home"
-					className="flex items-center gap-2.5 self-start text-landing-ink"
-				>
-					<Logo variant="mark" className="h-6 w-6 text-landing-ink" />
-					<span className="text-[17px] font-medium tracking-[-0.01em]">
-						Gloss
-					</span>
-				</Link>
+		<PaperShell>
+			<header className="flex flex-col gap-5 pb-10">
+				<span className="text-[11px] font-medium tracking-[0.14em] text-landing-ink-muted uppercase">
+					{eyebrow}
+				</span>
+				<h1 className="font-display text-[clamp(2.25rem,5vw,3.5rem)] leading-[1.08] tracking-[-0.015em] text-landing-ink">
+					{title}
+				</h1>
+				{lead ? (
+					<p className="max-w-[58ch] text-[15px] leading-relaxed text-landing-ink-muted sm:text-base">
+						{lead}
+					</p>
+				) : null}
+			</header>
 
-				<header className="flex flex-col gap-5 pt-20 pb-10">
-					<span className="text-[11px] font-medium tracking-[0.14em] text-landing-ink-muted uppercase">
-						{eyebrow}
-					</span>
-					<h1 className="font-display text-[clamp(2.25rem,5vw,3.5rem)] leading-[1.08] tracking-[-0.015em] text-landing-ink">
-						{title}
-					</h1>
-					{lead ? (
-						<p className="max-w-[58ch] text-[15px] leading-relaxed text-landing-ink-muted sm:text-base">
-							{lead}
-						</p>
-					) : null}
-				</header>
+			<article className="legal-prose pb-16">
+				<Markdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
+					{content}
+				</Markdown>
+			</article>
 
-				<article className="legal-prose pb-16">
-					<Markdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
-						{content}
-					</Markdown>
-				</article>
-
-				<LandingFooter />
-			</div>
-		</div>
+			<LandingFooter />
+		</PaperShell>
 	);
 }
 

@@ -1,0 +1,29 @@
+/* Homepage tokens, shared by the web app and the extension's new tab page. */
+
+:root {
+	/* Highlighter marks. The hue comes from the person who made the mark. */
+	--mark-tone: 0.94 0.045;
+	--mark-tone-hover: 0.9 0.065;
+}
+
+.dark {
+	--mark-tone: 0.33 0.045;
+	--mark-tone-hover: 0.39 0.06;
+}
+
+@theme {
+	--text-reading: 1.0625rem;
+	--text-reading--line-height: 1.7;
+	--text-body: 0.9375rem;
+	--text-body--line-height: 1.6;
+	--text-meta: 0.8125rem;
+	--text-meta--line-height: 1.5;
+}
+
+@utility mark-tint {
+	background-color: oklch(var(--mark-tone) var(--hue));
+}
+
+@utility mark-tint-hover {
+	background-color: oklch(var(--mark-tone-hover) var(--hue));
+}

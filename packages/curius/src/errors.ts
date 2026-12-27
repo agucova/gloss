@@ -1,57 +1,32 @@
 /**
- * Base error class for Curius API errors
+ * Why a Curius request failed, as reported to our server and shown to the
+ * user. Nothing Curius sent is ever part of the report.
  */
+export type CuriusFailure =
+	/** The user has to log in to Curius again. */
+	| "login_required"
+	/** Curius doesn't accept this from our extension. Only they can change it. */
+	| "not_permitted"
+	/** Offline, timed out, rate limited, or Curius is having trouble. */
+	| "unreachable"
+	/** Curius answered in a way we don't know. Their API may have changed. */
+	| "unexpected_response";
+
 export class CuriusError extends Error {
-	readonly statusCode?: number;
-	readonly code?: string;
+	readonly reason: CuriusFailure;
 
-	constructor(message: string, statusCode?: number, code?: string) {
-		super(message);
+	constructor(reason: CuriusFailure, message: string, options?: ErrorOptions) {
+		super(message, options);
 		this.name = "CuriusError";
-		this.statusCode = statusCode;
-		this.code = code;
+		this.reason = reason;
 	}
 }
 
-/**
- * Thrown when authentication fails (401)
- */
-export class CuriusAuthError extends CuriusError {
-	constructor(message = "Authentication failed") {
-		super(message, 401, "AUTH_ERROR");
-		this.name = "CuriusAuthError";
-	}
-}
-
-/**
- * Thrown when rate limited (429)
- */
-export class CuriusRateLimitError extends CuriusError {
-	readonly retryAfter?: number;
-
-	constructor(message = "Rate limit exceeded", retryAfter?: number) {
-		super(message, 429, "RATE_LIMIT");
-		this.name = "CuriusRateLimitError";
-		this.retryAfter = retryAfter;
-	}
-}
-
-/**
- * Thrown when resource not found (404)
- */
-export class CuriusNotFoundError extends CuriusError {
-	constructor(message = "Resource not found") {
-		super(message, 404, "NOT_FOUND");
-		this.name = "CuriusNotFoundError";
-	}
-}
-
-/**
- * Thrown when response validation fails
- */
-export class CuriusValidationError extends CuriusError {
-	constructor(message: string) {
-		super(message, undefined, "VALIDATION_ERROR");
-		this.name = "CuriusValidationError";
-	}
+export function reasonForStatus(status: number): CuriusFailure {
+	if (status === 401) return "login_required";
+	// Curius refuses requests from origins it doesn't know, which is how it
+	// answers every write from an extension it hasn't approved.
+	if (status === 403) return "not_permitted";
+	if (status === 408 || status === 429 || status >= 500) return "unreachable";
+	return "unexpected_response";
 }

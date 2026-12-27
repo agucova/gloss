@@ -44,3 +44,9 @@ export const CONVEX_SITE_URL = required(
 	"VITE_CONVEX_SITE_URL",
 	import.meta.env.VITE_CONVEX_SITE_URL as string | undefined
 );
+
+/** Origin of the Gloss web app, where people sign in. */
+export const WEB_URL = new URL(
+	(import.meta.env.VITE_WEB_URL as string | undefined) ??
+		"http://localhost:3001"
+).origin;

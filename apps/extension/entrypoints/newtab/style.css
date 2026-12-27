@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "@gloss/dashboard/tokens.css";
 
 @source "../../../../packages/dashboard/src/**/*.{ts,tsx}";
 
@@ -100,10 +101,15 @@
 		@apply border-border;
 	}
 	body {
-		@apply font-sans bg-background text-foreground antialiased;
+		@apply bg-background font-sans text-foreground antialiased;
 		margin: 0;
 	}
 	html {
 		@apply font-sans;
+		color-scheme: light;
+		scrollbar-gutter: stable;
+	}
+	html.dark {
+		color-scheme: dark;
 	}
 }

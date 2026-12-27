@@ -41,7 +41,7 @@ export function TagFilterPills({
 			<div className="pointer-events-none absolute top-0 right-0 bottom-0 z-10 w-8 bg-gradient-to-l from-background to-transparent" />
 
 			{/* Scrollable pills container */}
-			<div className="scrollbar-none -mx-1 flex gap-2 overflow-x-auto px-1 pb-2">
+			<div className="-mx-1 flex scrollbar-none gap-2 overflow-x-auto px-1 pb-2">
 				{/* "All" pill */}
 				<button
 					className={cn(
@@ -50,6 +50,7 @@ export function TagFilterPills({
 							? "bg-foreground text-background"
 							: "bg-muted/60 text-muted-foreground hover:bg-muted hover:text-foreground"
 					)}
+					aria-pressed={selectedTagId === null}
 					onClick={() => onSelectTag(null)}
 					type="button"
 				>
@@ -119,6 +120,7 @@ function TagPill({ tag, isSelected, onClick }: TagPillProps) {
 					: "bg-muted/60 text-muted-foreground hover:bg-muted hover:text-foreground"
 			)}
 			onClick={onClick}
+			aria-pressed={isSelected}
 			type="button"
 		>
 			{/* Icon for system tags, colored dot for custom tags */}
@@ -131,7 +133,7 @@ function TagPill({ tag, isSelected, onClick }: TagPillProps) {
 			<span
 				className={cn(
 					"tabular-nums",
-					isSelected ? "text-background/70" : "text-muted-foreground/50"
+					isSelected ? "text-background/70" : "text-muted-foreground"
 				)}
 			>
 				{tag.bookmarkCount}

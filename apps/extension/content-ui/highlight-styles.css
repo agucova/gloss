@@ -1,0 +1,58 @@
+/*
+ * How highlights look on a page. Injected through the manifest rather than a
+ * <style> element, so neither a page's CSP nor a script that rewrites <head>
+ * can remove it.
+ *
+ * Colors are translucent because the text under them keeps the page's own
+ * color, which may be dark on light or light on dark.
+ */
+::highlight(gloss-own) {
+	background-color: hsl(48 96% 55% / 0.38);
+}
+::highlight(gloss-pending) {
+	background-color: hsl(48 96% 55% / 0.2);
+	text-decoration: underline dashed hsl(38 90% 45%);
+}
+::highlight(gloss-friend-0) {
+	background-color: hsl(18 90% 62% / 0.3);
+}
+::highlight(gloss-friend-1) {
+	background-color: hsl(345 85% 65% / 0.28);
+}
+::highlight(gloss-friend-2) {
+	background-color: hsl(320 75% 65% / 0.28);
+}
+::highlight(gloss-friend-3) {
+	background-color: hsl(285 70% 66% / 0.28);
+}
+::highlight(gloss-friend-4) {
+	background-color: hsl(255 80% 68% / 0.28);
+}
+::highlight(gloss-friend-5) {
+	background-color: hsl(225 85% 65% / 0.28);
+}
+::highlight(gloss-friend-6) {
+	background-color: hsl(203 85% 58% / 0.28);
+}
+::highlight(gloss-friend-7) {
+	background-color: hsl(185 75% 48% / 0.28);
+}
+::highlight(gloss-friend-8) {
+	background-color: hsl(165 65% 45% / 0.28);
+}
+::highlight(gloss-friend-9) {
+	background-color: hsl(140 55% 50% / 0.28);
+}
+::highlight(gloss-friend-10) {
+	background-color: hsl(100 55% 48% / 0.28);
+}
+::highlight(gloss-friend-11) {
+	background-color: hsl(72 70% 45% / 0.3);
+}
+::highlight(gloss-hover) {
+	background-color: hsl(40 70% 50% / 0.18);
+}
+::highlight(gloss-active) {
+	background-color: hsl(40 90% 50% / 0.26);
+	text-decoration: underline 2px hsl(38 90% 50%);
+}

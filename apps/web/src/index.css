@@ -1,8 +1,9 @@
 @import "@gloss/fonts/satoshi.css";
 @import "@gloss/fonts/gambarino.css";
 @import "tailwindcss";
+@import "@gloss/dashboard/tokens.css";
 @import "tw-animate-css";
-@import "shadcn/tailwind.css";
+@import "./variants.css";
 
 @source "../../../packages/dashboard/src/**/*.{ts,tsx}";
 
@@ -96,6 +97,8 @@
 }
 
 @theme inline {
+	/* Shared page column: `max-w-page`. */
+	--container-page: 56rem;
 	--font-sans: "Satoshi", sans-serif;
 	--font-display: "Gambarino", Georgia, "Times New Roman", serif;
 	--font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -154,7 +157,7 @@
 		@apply border-border outline-ring/50;
 	}
 	body {
-		@apply font-sans bg-background text-foreground;
+		@apply bg-background font-sans text-foreground;
 	}
 	html {
 		@apply font-sans;

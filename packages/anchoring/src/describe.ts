@@ -1,161 +1,55 @@
 /**
- * Convert a DOM Range to all three selector types.
- * This is the "serialization" step for storing highlights.
+ * Turn a DOM range into a selector that can be stored.
  */
 
-import {
-	type AnnotationSelector,
-	DescribeError,
-	type DescribeOptions,
-	type RangeSelector,
-	type TextPositionSelector,
-	type TextQuoteSelector,
-} from "./types";
-import { getContext, getTextOffset, normalizeText } from "./utils/text";
-import { xpathFromNode } from "./utils/xpath";
+import type { AnnotationSelector } from "./types";
 
-/** Default context length for prefix/suffix */
-const DEFAULT_CONTEXT_LENGTH = 32;
+import { TextIndex } from "./text-index";
+import { DescribeError } from "./types";
 
-/**
- * Create a RangeSelector from a DOM Range.
- * Stores XPath references to start and end nodes with offsets.
- */
-function createRangeSelector(range: Range, root: Element): RangeSelector {
-	return {
-		type: "RangeSelector",
-		startContainer: xpathFromNode(range.startContainer, root),
-		startOffset: range.startOffset,
-		endContainer: xpathFromNode(range.endContainer, root),
-		endOffset: range.endOffset,
-	};
+const CONTEXT_LENGTH = 32;
+
+function collapse(text: string): string {
+	return text.replace(/\s+/g, " ");
 }
 
 /**
- * Create a TextPositionSelector from a DOM Range.
- * Stores character offsets relative to root's textContent.
- */
-function createTextPositionSelector(
-	range: Range,
-	root: Element
-): TextPositionSelector {
-	const start = getTextOffset(root, range.startContainer, range.startOffset);
-	const end = getTextOffset(root, range.endContainer, range.endOffset);
-
-	if (start === -1 || end === -1) {
-		throw new DescribeError("Range is not within root element");
-	}
-
-	return {
-		type: "TextPositionSelector",
-		start,
-		end,
-	};
-}
-
-/**
- * Create a TextQuoteSelector from a DOM Range.
- * Stores the exact text with surrounding context for fuzzy matching.
- */
-function createTextQuoteSelector(
-	range: Range,
-	root: Element,
-	contextLength: number
-): TextQuoteSelector {
-	const exact = normalizeText(range.toString());
-
-	if (exact.length === 0) {
-		throw new DescribeError("Range contains no text");
-	}
-
-	const context = getContext(root, range, contextLength);
-
-	return {
-		type: "TextQuoteSelector",
-		exact,
-		prefix: context.prefix,
-		suffix: context.suffix,
-	};
-}
-
-/**
- * Convert a DOM Range to all three selector types.
+ * Describe a range by its text, context and position.
  *
- * This generates a complete AnnotationSelector that can be stored and later
- * used to re-anchor the highlight on the same or similar page content.
- *
- * @param range - The DOM Range to describe
- * @param options - Optional configuration
- * @returns All three selector types bundled together
- *
- * @example
- * ```typescript
- * const selection = window.getSelection();
- * const range = selection.getRangeAt(0);
- * const selector = describe(range);
- * // Store selector in database, later use anchor() to restore
- * ```
+ * Whitespace at either end is left out, so a triple-click that spills into
+ * the next paragraph's indentation describes only the paragraph.
  */
 export function describe(
 	range: Range,
-	options: DescribeOptions = {}
+	index: TextIndex = new TextIndex(document.body)
 ): AnnotationSelector {
-	const { root = document.body, contextLength = DEFAULT_CONTEXT_LENGTH } =
-		options;
-
-	// Validate range
-	if (range.collapsed) {
-		throw new DescribeError("Cannot describe a collapsed range");
-	}
-
-	// Ensure range is within root
-	if (!root.contains(range.commonAncestorContainer)) {
-		throw new DescribeError("Range is not contained within root element");
-	}
-
-	// Generate all three selectors
-	const rangeSelector = createRangeSelector(range, root);
-	const positionSelector = createTextPositionSelector(range, root);
-	const quoteSelector = createTextQuoteSelector(range, root, contextLength);
-
-	return {
-		range: rangeSelector,
-		position: positionSelector,
-		quote: quoteSelector,
-	};
+	const selector =
+		describeIn(range, index) ??
+		// A margin note was selected, or text that has since been hidden.
+		(index.complete && describeIn(range, index.complete));
+	if (selector) return selector;
+	throw new DescribeError("Range contains no readable text");
 }
 
-/**
- * Describe the current browser selection.
- * Convenience wrapper around describe().
- *
- * @param options - Optional configuration
- * @returns The selector, or null if nothing is selected
- *
- * @example
- * ```typescript
- * document.addEventListener('mouseup', () => {
- *   const selector = describeSelection();
- *   if (selector) {
- *     console.log('User selected:', selector.quote.exact);
- *   }
- * });
- * ```
- */
-export function describeSelection(
-	options: DescribeOptions = {}
-): AnnotationSelector | null {
-	const selection = window.getSelection();
+function describeIn(range: Range, index: TextIndex): AnnotationSelector | null {
+	const from = index.offsetOf(range.startContainer, range.startOffset);
+	const to = index.offsetOf(range.endContainer, range.endOffset);
+	if (from === -1 || to === -1) return null;
 
-	if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
-		return null;
-	}
+	const foldedStart = index.toFolded(from);
+	const foldedEnd = index.toFolded(to);
+	if (foldedStart >= foldedEnd) return null;
+	const { start, end } = index.toRaw(foldedStart, foldedEnd);
 
-	try {
-		const range = selection.getRangeAt(0);
-		return describe(range, options);
-	} catch {
-		// Selection might be in an invalid state
-		return null;
-	}
+	return {
+		position: { type: "TextPositionSelector", start, end },
+		quote: {
+			type: "TextQuoteSelector",
+			exact: collapse(index.raw.slice(start, end)),
+			prefix: collapse(
+				index.raw.slice(Math.max(0, start - CONTEXT_LENGTH), start)
+			).trimStart(),
+			suffix: collapse(index.raw.slice(end, end + CONTEXT_LENGTH)).trimEnd(),
+		},
+	};
 }

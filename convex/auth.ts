@@ -5,8 +5,10 @@ import {
 	type GenericCtx,
 } from "@convex-dev/better-auth";
 import { convex, crossDomain } from "@convex-dev/better-auth/plugins";
+import { APIError } from "better-auth/api";
 import { betterAuth, type BetterAuthOptions } from "better-auth/minimal";
 import { admin, magicLink, testUtils } from "better-auth/plugins";
+import { Resend } from "resend";
 
 import type { DataModel } from "./_generated/dataModel";
 
@@ -14,7 +16,7 @@ import { components, internal } from "./_generated/api";
 import { query } from "./_generated/server";
 import authConfig from "./auth.config";
 import betterAuthSchema from "./betterAuth/schema";
-import { cascadeDeleteUser } from "./lib/cascade";
+import { closeAccount } from "./lib/account";
 import { rateLimiter } from "./lib/ratelimit";
 
 /**
@@ -115,6 +117,13 @@ export const authComponent = createClient<DataModel, typeof betterAuthSchema>(
 						commentDisplayMode: "collapsed",
 						themePreference: "system",
 					});
+					await ctx.db.insert("userStats", {
+						userId,
+						private: 0,
+						friends: 0,
+						public: 0,
+						bookmarks: 0,
+					});
 					await authComponent.setUserId(ctx, authUser._id, userId);
 				},
 				onUpdate: async (ctx, newAuthUser, oldAuthUser) => {
@@ -146,7 +155,7 @@ export const authComponent = createClient<DataModel, typeof betterAuthSchema>(
 						.withIndex("by_authId", (q) => q.eq("authId", authUser._id))
 						.first();
 					if (user) {
-						await cascadeDeleteUser(ctx, user._id);
+						await closeAccount(ctx, user);
 					}
 				},
 			},
@@ -196,7 +205,14 @@ export const createAuthOptions = (
 	const plugins: NonNullable<BetterAuthOptions["plugins"]> = [
 		crossDomain({ siteUrl }),
 		convex({ authConfig }),
-		passkeyPlugin(),
+		// Passkeys are bound to the site that creates them. Left to itself the
+		// plugin would use this backend's own hostname, which browsers on the
+		// web app refuse.
+		passkeyPlugin({
+			rpID: siteUrl ? new URL(siteUrl).hostname : undefined,
+			rpName: "Gloss",
+			origin: siteUrl || undefined,
+		}),
 		admin(),
 	];
 
@@ -204,32 +220,26 @@ export const createAuthOptions = (
 		plugins.push(
 			magicLink({
 				sendMagicLink: async ({ email, url }) => {
-					// Rate-limit per recipient before we touch Resend. Throws a
-					// ConvexError on cap, which Better-Auth surfaces to the
-					// caller as a sign-in failure — intentionally indistinct
-					// from a normal send to avoid leaking whether the email
-					// has requested too many links (enumeration).
-					//
-					// `createAuthOptions` is typed with a generic ctx that
-					// could theoretically be a query ctx, but sendMagicLink
-					// only fires from the sign-in httpAction (mutation-
-					// capable). Narrow the cast here with a comment rather
-					// than threading mutation-only ctx through the whole
-					// options builder.
-					await rateLimiter.limit(
+					// Rate-limit per recipient before we touch Resend. The ctx is
+					// typed as possibly a query's, but this only runs from the
+					// sign-in httpAction, which can write.
+					const limit = await rateLimiter.limit(
 						ctx as Parameters<typeof rateLimiter.limit>[0],
 						"magicLinkEmail",
-						{ key: email.toLowerCase(), throws: true }
+						{ key: email.toLowerCase() }
 					);
+					if (!limit.ok) {
+						throw new APIError("TOO_MANY_REQUESTS", {
+							message: "Too many sign-in emails. Try again in an hour.",
+						});
+					}
 
 					const fromAddress =
 						process.env.EMAIL_FROM ?? "Gloss <noreply@gloss.space>";
 					const isProduction = process.env.NODE_ENV === "production";
 
-					const resend = await import("resend").then(
-						(m) => new m.Resend(process.env.RESEND_API_KEY)
-					);
-					await resend.emails
+					// Resend reports most failures as a returned `error`, not a throw.
+					const { error } = await new Resend(process.env.RESEND_API_KEY).emails
 						.send({
 							from: fromAddress,
 							to: email,
@@ -252,9 +262,13 @@ export const createAuthOptions = (
 								? undefined
 								: { "X-Entity-Ref-ID": crypto.randomUUID() },
 						})
-						.catch((err: unknown) =>
-							console.error("[auth] Failed to send magic link:", err)
-						);
+						.catch((err: unknown) => ({ error: err }));
+					if (error) {
+						console.error("[auth] Failed to send magic link:", error);
+						throw new APIError("BAD_GATEWAY", {
+							message: "We couldn't send that email. Try again shortly.",
+						});
+					}
 				},
 			})
 		);

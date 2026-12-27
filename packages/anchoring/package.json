@@ -15,13 +15,13 @@
 		"check-types": "tsc --noEmit"
 	},
 	"dependencies": {
-		"approx-string-match": "^2.0.0"
+		"approx-string-match": "^2.0.3"
 	},
 	"devDependencies": {
 		"@gloss/config": "workspace:*",
-		"@happy-dom/global-registrator": "^20.7.0",
+		"@happy-dom/global-registrator": "^21.0.4",
 		"@types/bun": "catalog:",
-		"happy-dom": "^17.4.4",
+		"happy-dom": "^21.0.4",
 		"typescript": "catalog:"
 	}
 }

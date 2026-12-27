@@ -1,43 +1,65 @@
-import { formatRelativeTime, getDomain } from "./utils";
+import type { ReactNode } from "react";
+
+import type { CuriusFields, Saved } from "./utils";
+
+import {
+	formatRelativeTime,
+	getDomain,
+	isStillOnCurius,
+	savedTime,
+} from "./utils";
 
 export interface HighlightCardProps {
-	highlight: {
-		_id?: string;
-		id?: string;
-		text: string;
-		url: string;
-		createdAt?: Date | string;
-		_creationTime?: number;
-	};
+	highlight: Saved &
+		CuriusFields & {
+			text: string;
+			url: string;
+			/** Title of the page, where one is known. */
+			title?: string;
+		};
+	/** Controls shown beside the link, for highlights the viewer owns. */
+	actions?: ReactNode;
 }
 
-export function HighlightCard({ highlight }: HighlightCardProps) {
-	const domain = getDomain(highlight.url);
-
+export function HighlightCard({ highlight, actions }: HighlightCardProps) {
 	return (
-		<a
-			className="group block rounded-md px-4 py-3 transition-colors hover:bg-muted/50"
-			href={highlight.url}
-			rel="noopener noreferrer"
-			target="_blank"
-		>
-			<div className="flex gap-3">
-				<div className="w-0.5 shrink-0 rounded-full bg-amber-400/70 dark:bg-amber-500/50" />
-				<div className="min-w-0 flex-1">
-					<p className="text-sm leading-relaxed text-foreground/90">
-						{highlight.text}
-					</p>
-					<div className="mt-2 flex items-center gap-2 text-xs text-muted-foreground/60">
-						<span className="truncate">{domain}</span>
-						<span>·</span>
-						<span>
-							{formatRelativeTime(
-								highlight.createdAt ?? highlight._creationTime ?? Date.now()
-							)}
-						</span>
-					</div>
+		<article className="group flex items-start gap-2 rounded-md px-4 py-3 transition-colors focus-within:bg-muted/50 hover:bg-muted/50">
+			<a
+				className="min-w-0 flex-1 border-l-2 border-highlight-own pl-3 outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+				href={highlight.url}
+				rel="noopener noreferrer"
+				target="_blank"
+			>
+				<p className="line-clamp-6 text-sm leading-relaxed break-words text-foreground/90">
+					{highlight.text}
+				</p>
+				<div className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
+					{highlight.title && (
+						<>
+							<span className="min-w-0 truncate text-foreground/70">
+								{highlight.title}
+							</span>
+							<span aria-hidden="true">·</span>
+						</>
+					)}
+					<span className={highlight.title ? "shrink-0" : "truncate"}>
+						{getDomain(highlight.url)}
+					</span>
+					<span aria-hidden="true">·</span>
+					<span className="shrink-0">
+						{formatRelativeTime(savedTime(highlight))}
+					</span>
+					{/* Imports were always there, so only their menu says it. */}
+					{highlight.importSource !== "curius" &&
+						isStillOnCurius(highlight) && (
+							<>
+								<span aria-hidden="true">·</span>
+								<span className="shrink-0">Still on Curius</span>
+							</>
+						)}
 				</div>
-			</div>
-		</a>
+			</a>
+			{actions}
+		</article>
 	);
 }

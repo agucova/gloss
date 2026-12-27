@@ -1,8 +1,16 @@
-import { buildCommand, type CommandContext, numberParser } from "@stricli/core";
+import { buildCommand, type CommandContext } from "@stricli/core";
 import chalk from "chalk";
 
 import { search } from "../lib/api-client.js";
 import { loadConfig } from "../lib/config.js";
+import {
+	describeError,
+	OUTPUT_FORMATS,
+	parseDate,
+	parseLimit,
+	parseTypes,
+	resolveTagFilter,
+} from "../lib/options.js";
 import {
 	formatJson,
 	formatSearchCSV,
@@ -12,41 +20,40 @@ import {
 } from "../lib/output.js";
 
 interface SearchFlags {
-	type?: string;
+	type?: string[];
 	tag?: string;
 	url?: string;
 	domain?: string;
 	after?: string;
 	before?: string;
 	limit?: number;
-	format?: string;
-	sortBy?: string;
-	mode?: string;
+	format?: OutputFormat;
+	sortBy?: "relevance" | "created";
 }
 
 export const searchCommand = buildCommand({
 	async func(this: CommandContext, flags: SearchFlags, query: string) {
 		try {
 			const config = loadConfig();
-			const format = (flags.format || config.defaultFormat) as OutputFormat;
+			const format = flags.format || config.defaultFormat;
 
-			// Parse types
-			const types = flags.type?.split(",").map((t) => t.trim());
+			const tagFilter = flags.tag
+				? await resolveTagFilter(flags.tag, flags.type)
+				: undefined;
 
 			const response = await search({
 				query,
-				types,
-				tagName: flags.tag,
+				types: tagFilter?.types ?? flags.type,
+				tagId: tagFilter?.tagId,
 				url: flags.url,
 				domain: flags.domain,
 				after: flags.after,
 				before: flags.before,
 				limit: flags.limit,
-				sortBy: flags.sortBy as "relevance" | "created" | undefined,
-				mode: flags.mode as "hybrid" | "fts" | "semantic" | undefined,
+				sortBy: flags.sortBy,
 			});
 
-			if (response.results.length === 0) {
+			if (response.results.length === 0 && format !== "json") {
 				this.process.stdout.write(
 					chalk.yellow(`No results found for "${query}"\n`)
 				);
@@ -69,7 +76,7 @@ export const searchCommand = buildCommand({
 					output = formatSearchTable(response.results);
 					this.process.stdout.write(
 						chalk.dim(
-							`\nFound ${response.meta.total} results (mode: ${response.meta.mode})\n\n`
+							`\nShowing ${response.results.length} of ${response.meta.total} results\n\n`
 						)
 					);
 					break;
@@ -78,9 +85,7 @@ export const searchCommand = buildCommand({
 			this.process.stdout.write(`${output}\n`);
 		} catch (error) {
 			this.process.stderr.write(
-				chalk.red(
-					`✗ Search failed: ${error instanceof Error ? error.message : "Unknown error"}\n`
-				)
+				chalk.red(`✗ Search failed: ${describeError(error)}\n`)
 			);
 			process.exit(1);
 		}
@@ -89,20 +94,20 @@ export const searchCommand = buildCommand({
 		flags: {
 			type: {
 				kind: "parsed",
-				parse: String,
+				parse: parseTypes,
 				brief: "Filter by type (comma-separated: highlight,bookmark,comment)",
 				optional: true,
 			},
 			tag: {
 				kind: "parsed",
 				parse: String,
-				brief: "Filter by tag name",
+				brief: "Only bookmarks with this tag",
 				optional: true,
 			},
 			url: {
 				kind: "parsed",
 				parse: String,
-				brief: "Filter by URL pattern (use * for wildcards)",
+				brief: "Only pages whose URL contains this text",
 				optional: true,
 			},
 			domain: {
@@ -113,38 +118,32 @@ export const searchCommand = buildCommand({
 			},
 			after: {
 				kind: "parsed",
-				parse: String,
+				parse: parseDate,
 				brief: "Created after date (ISO 8601)",
 				optional: true,
 			},
 			before: {
 				kind: "parsed",
-				parse: String,
+				parse: parseDate,
 				brief: "Created before date (ISO 8601)",
 				optional: true,
 			},
 			limit: {
 				kind: "parsed",
-				parse: numberParser,
+				parse: parseLimit,
 				brief: "Maximum results (default: 20)",
 				optional: true,
 			},
 			format: {
-				kind: "parsed",
-				parse: String,
-				brief: "Output format (json, table, csv, markdown)",
+				kind: "enum",
+				values: OUTPUT_FORMATS,
+				brief: "Output format",
 				optional: true,
 			},
 			sortBy: {
-				kind: "parsed",
-				parse: String,
-				brief: "Sort order (relevance, created)",
-				optional: true,
-			},
-			mode: {
-				kind: "parsed",
-				parse: String,
-				brief: "Search mode (hybrid, fts, semantic)",
+				kind: "enum",
+				values: ["relevance", "created"],
+				brief: "Sort order",
 				optional: true,
 			},
 		},
@@ -167,7 +166,7 @@ export const searchCommand = buildCommand({
 	docs: {
 		brief: "Search highlights, bookmarks, and comments",
 		fullDescription:
-			"Search across all your content using hybrid full-text and semantic search. Supports filtering by type, tag, URL, domain, and date range.",
+			"Full-text search across everything you can see: your highlights, bookmarks and comments, plus highlights and comments that are public or shared by friends. Supports filtering by type, tag, URL, domain, and date range.",
 		customUsage: [
 			'"machine learning"',
 			'"react hooks" --type highlight --format json',

@@ -10,12 +10,14 @@ process.env.XDG_CONFIG_HOME = TMP_CONFIG;
 
 import {
 	ApiError,
+	collectPages,
 	getCurrentUser,
 	listBookmarks,
 	listHighlights,
 	listTags,
 	search,
 } from "./api-client";
+import { parseDate, parseLimit, parseTypes, resolveTagFilter } from "./options";
 
 const ORIGINAL_FETCH = globalThis.fetch;
 let lastRequest: { url: string; init?: RequestInit } | null = null;
@@ -111,7 +113,7 @@ describe("URL construction", () => {
 		await search({
 			query: "react",
 			types: ["highlight", "bookmark"],
-			tagName: "to-read",
+			tagId: "tag1",
 			domain: "arxiv.org",
 			after: "2024-01-01",
 			before: "2025-01-01",
@@ -123,7 +125,7 @@ describe("URL construction", () => {
 		expect(url.origin + url.pathname).toBe("https://example.test/api/search");
 		expect(url.searchParams.get("q")).toBe("react");
 		expect(url.searchParams.get("types")).toBe("highlight,bookmark");
-		expect(url.searchParams.get("tagName")).toBe("to-read");
+		expect(url.searchParams.get("tagId")).toBe("tag1");
 		expect(url.searchParams.get("domain")).toBe("arxiv.org");
 		expect(url.searchParams.get("after")).toBe("2024-01-01");
 		expect(url.searchParams.get("before")).toBe("2025-01-01");
@@ -149,12 +151,12 @@ describe("URL construction", () => {
 	});
 
 	test("listTags hits /api/bookmarks/tags", async () => {
-		setMockFetch({ body: { tags: [] } });
-		await listTags(25);
+		setMockFetch({ body: { tags: [{ name: "a" }, { name: "b" }] } });
+		const { tags } = await listTags(1);
 
 		const url = new URL(lastRequest!.url);
 		expect(url.pathname).toBe("/api/bookmarks/tags");
-		expect(url.searchParams.get("limit")).toBe("25");
+		expect(tags).toHaveLength(1);
 	});
 
 	test("getCurrentUser hits /api/users/me", async () => {
@@ -171,5 +173,54 @@ describe("URL construction", () => {
 		const url = new URL(lastRequest!.url);
 		expect(url.pathname).toBe("/api/users/me");
 		expect(user.email).toBe("test@example.com");
+	});
+});
+
+describe("collectPages", () => {
+	test("follows cursors up to the limit", async () => {
+		const requests: Array<{ limit?: number; cursor?: string }> = [];
+		const result = await collectPages(async (options) => {
+			requests.push(options);
+			return options.cursor
+				? { items: [3], nextCursor: "c2" }
+				: { items: [1, 2], nextCursor: "c1" };
+		}, 3);
+		expect(result).toEqual({ items: [1, 2, 3], nextCursor: "c2" });
+		expect(requests).toEqual([
+			{ limit: 3, cursor: undefined },
+			{ limit: 1, cursor: "c1" },
+		]);
+	});
+
+	test("stops when the server repeats a cursor", async () => {
+		const result = await collectPages(
+			async () => ({ items: [1], nextCursor: "same" }),
+			10
+		);
+		expect(result.items).toEqual([1, 1]);
+	});
+});
+
+describe("option parsing", () => {
+	test("rejects values the API would silently ignore", () => {
+		expect(parseTypes("highlight, bookmark")).toEqual([
+			"highlight",
+			"bookmark",
+		]);
+		expect(() => parseTypes("nonsense")).toThrow(/Unknown type/);
+		expect(() => parseDate("notadate")).toThrow(/not a date/);
+		expect(() => parseLimit("0")).toThrow(/positive/);
+	});
+
+	test("a tag filter resolves the name and narrows to bookmarks", async () => {
+		setMockFetch({ body: { tags: [{ id: "t1", name: "pkm" }] } });
+		expect(await resolveTagFilter("PKM", undefined)).toEqual({
+			tagId: "t1",
+			types: ["bookmark"],
+		});
+		await expect(resolveTagFilter("nope", undefined)).rejects.toThrow(/no tag/);
+		await expect(resolveTagFilter("pkm", ["highlight"])).rejects.toThrow(
+			/Only bookmarks/
+		);
 	});
 });

@@ -124,10 +124,12 @@ async function apiRequest<T>(
 	headers.set("Authorization", `Bearer ${apiKey}`);
 	headers.set("Content-Type", "application/json");
 
-	const response = await fetch(url, {
-		...options,
-		headers,
-	});
+	let response: Response;
+	try {
+		response = await fetch(url, { ...options, headers });
+	} catch (cause) {
+		throw new Error(`Could not reach Gloss at ${apiUrl}.`, { cause });
+	}
 
 	if (!response.ok) {
 		let message = `API error: ${response.status} ${response.statusText}`;
@@ -151,7 +153,6 @@ async function apiRequest<T>(
 export interface SearchOptions {
 	query: string;
 	types?: string[];
-	tagName?: string;
 	tagId?: string;
 	url?: string;
 	domain?: string;
@@ -159,8 +160,6 @@ export interface SearchOptions {
 	before?: string;
 	sortBy?: "relevance" | "created";
 	limit?: number;
-	offset?: number;
-	mode?: "hybrid" | "fts" | "semantic";
 }
 
 /**
@@ -188,9 +187,6 @@ export async function search(options: SearchOptions): Promise<SearchResponse> {
 	if (options.types?.length) {
 		params.set("types", options.types.join(","));
 	}
-	if (options.tagName) {
-		params.set("tagName", options.tagName);
-	}
 	if (options.tagId) {
 		params.set("tagId", options.tagId);
 	}
@@ -211,12 +207,6 @@ export async function search(options: SearchOptions): Promise<SearchResponse> {
 	}
 	if (options.limit) {
 		params.set("limit", options.limit.toString());
-	}
-	if (options.offset) {
-		params.set("offset", options.offset.toString());
-	}
-	if (options.mode) {
-		params.set("mode", options.mode);
 	}
 
 	return apiRequest<SearchResponse>(`/api/search?${params.toString()}`);
@@ -275,14 +265,30 @@ export async function listBookmarks(
 }
 
 /**
+ * Follow `nextCursor` until `limit` items are collected or the list ends.
+ */
+export async function collectPages<T>(
+	fetchPage: (options: ListOptions) => Promise<PaginatedResponse<T>>,
+	limit = 20
+): Promise<PaginatedResponse<T>> {
+	const items: T[] = [];
+	let cursor: string | undefined;
+	do {
+		const page = await fetchPage({ limit: limit - items.length, cursor });
+		items.push(...page.items);
+		// A server that repeats a cursor would otherwise loop forever.
+		if (page.nextCursor === cursor) break;
+		cursor = page.nextCursor ?? undefined;
+	} while (cursor && items.length < limit);
+	return { items, nextCursor: cursor ?? null };
+}
+
+/**
  * List user's tags.
  */
-export async function listTags(limit = 50): Promise<{ tags: Tag[] }> {
-	const params = new URLSearchParams();
-	params.set("limit", limit.toString());
-	return apiRequest<{ tags: Tag[] }>(
-		`/api/bookmarks/tags?${params.toString()}`
-	);
+export async function listTags(limit?: number): Promise<{ tags: Tag[] }> {
+	const { tags } = await apiRequest<{ tags: Tag[] }>("/api/bookmarks/tags");
+	return { tags: limit ? tags.slice(0, limit) : tags };
 }
 
 /**

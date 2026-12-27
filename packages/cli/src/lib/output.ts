@@ -1,8 +1,14 @@
+import chalk from "chalk";
 import Table from "cli-table3";
 
 import type { Bookmark, Highlight, SearchResult, Tag } from "./api-client.js";
 
 export type OutputFormat = "json" | "table" | "csv" | "markdown";
+
+/** cli-table3 colours its borders itself, so follow chalk's detection. */
+function tableStyle() {
+	return chalk.level === 0 ? { style: { head: [], border: [] } } : {};
+}
 
 /**
  * Format data as JSON.
@@ -63,6 +69,7 @@ function formatDate(dateStr: string): string {
  */
 export function formatHighlightsTable(highlights: Highlight[]): string {
 	const table = new Table({
+		...tableStyle(),
 		head: ["ID", "Text", "URL", "Visibility", "Created"],
 		colWidths: [12, 40, 30, 12, 15],
 		wordWrap: true,
@@ -113,6 +120,7 @@ export function formatHighlightsMarkdown(highlights: Highlight[]): string {
  */
 export function formatBookmarksTable(bookmarks: Bookmark[]): string {
 	const table = new Table({
+		...tableStyle(),
 		head: ["ID", "Title", "URL", "Tags", "Created"],
 		colWidths: [12, 30, 35, 20, 15],
 		wordWrap: true,
@@ -169,6 +177,7 @@ export function formatBookmarksMarkdown(bookmarks: Bookmark[]): string {
  */
 export function formatTagsTable(tags: Tag[]): string {
 	const table = new Table({
+		...tableStyle(),
 		head: ["ID", "Name", "Color", "System"],
 		colWidths: [30, 25, 15, 10],
 	});
@@ -199,8 +208,9 @@ export function formatTagsCSV(tags: Tag[]): string {
  */
 export function formatSearchTable(results: SearchResult[]): string {
 	const table = new Table({
-		head: ["Type", "ID", "Content", "Score", "Created"],
-		colWidths: [12, 12, 50, 10, 15],
+		...tableStyle(),
+		head: ["Type", "Content", "URL", "Created"],
+		colWidths: [12, 50, 35, 15],
 		wordWrap: true,
 	});
 
@@ -213,9 +223,8 @@ export function formatSearchTable(results: SearchResult[]): string {
 					: r.content;
 		table.push([
 			r.type,
-			r.id.slice(0, 10),
 			truncate(content, 80),
-			r.score.toFixed(2),
+			truncate(r.url, 50),
 			formatDate(r.createdAt),
 		]);
 	}
@@ -227,16 +236,7 @@ export function formatSearchTable(results: SearchResult[]): string {
  * Format search results as CSV.
  */
 export function formatSearchCSV(results: SearchResult[]): string {
-	const headers = [
-		"type",
-		"id",
-		"content",
-		"url",
-		"score",
-		"ftsScore",
-		"semanticScore",
-		"createdAt",
-	];
+	const headers = ["type", "id", "content", "url", "createdAt"];
 	const rows = results.map((r) => {
 		const content =
 			r.type === "highlight"
@@ -244,16 +244,7 @@ export function formatSearchCSV(results: SearchResult[]): string {
 				: r.type === "bookmark"
 					? r.title || r.description
 					: r.content;
-		return [
-			r.type,
-			r.id,
-			content,
-			r.url,
-			r.score.toString(),
-			r.ftsScore.toString(),
-			r.semanticScore.toString(),
-			r.createdAt,
-		];
+		return [r.type, r.id, content, r.url, r.createdAt];
 	});
 	return formatCSV(headers, rows);
 }
@@ -265,12 +256,12 @@ export function formatSearchMarkdown(results: SearchResult[]): string {
 	return results
 		.map((r) => {
 			if (r.type === "highlight") {
-				return `## Highlight (score: ${r.score.toFixed(2)})\n\n> ${r.text}\n\n- **URL**: ${r.url}\n- **Created**: ${formatDate(r.createdAt)}\n`;
+				return `## Highlight\n\n> ${r.text}\n\n- **URL**: ${r.url}\n- **Created**: ${formatDate(r.createdAt)}\n`;
 			}
 			if (r.type === "bookmark") {
-				return `## Bookmark (score: ${r.score.toFixed(2)})\n\n**[${r.title || r.url}](${r.url})**\n${r.description ? `\n${r.description}\n` : ""}\n- **Created**: ${formatDate(r.createdAt)}\n`;
+				return `## Bookmark\n\n**[${r.title || r.url}](${r.url})**\n${r.description ? `\n${r.description}\n` : ""}\n- **Created**: ${formatDate(r.createdAt)}\n`;
 			}
-			return `## Comment (score: ${r.score.toFixed(2)})\n\n${r.content}\n\n- **Created**: ${formatDate(r.createdAt)}\n`;
+			return `## Comment\n\n${r.content}\n\n- **Created**: ${formatDate(r.createdAt)}\n`;
 		})
 		.join("\n---\n\n");
 }

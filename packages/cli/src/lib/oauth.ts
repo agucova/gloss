@@ -48,6 +48,26 @@ async function findAvailablePort(): Promise<number> {
 	});
 }
 
+function escapeHtml(text: string): string {
+	return text
+		.replaceAll("&", "&amp;")
+		.replaceAll("<", "&lt;")
+		.replaceAll(">", "&gt;");
+}
+
+/** Page shown in the browser once the flow ends. */
+function resultPage(title: string, message: string): string {
+	return `<!DOCTYPE html>
+<html lang="en">
+	<head><meta charset="utf-8"><title>${escapeHtml(title)}</title></head>
+	<body style="font-family: system-ui; text-align: center; padding: 50px;">
+		<h1>${escapeHtml(title)}</h1>
+		<p>${escapeHtml(message)}</p>
+		<p>You can close this window.</p>
+	</body>
+</html>`;
+}
+
 /**
  * Result of the OAuth flow.
  */
@@ -66,7 +86,11 @@ export interface OAuthResult {
  * 4. Wait for callback with auth code
  * 5. Exchange code for API key
  */
-export async function runOAuthFlow(): Promise<OAuthResult> {
+export async function runOAuthFlow({
+	openBrowser,
+}: {
+	openBrowser: boolean;
+}): Promise<OAuthResult> {
 	const { codeVerifier, codeChallenge } = generatePKCE();
 	const state = generateRandomString(16);
 	const port = await findAvailablePort();
@@ -100,17 +124,7 @@ export async function runOAuthFlow(): Promise<OAuthResult> {
 
 			if (error) {
 				res.writeHead(200, { "Content-Type": "text/html" });
-				res.end(`
-					<!DOCTYPE html>
-					<html>
-						<head><title>Authentication Failed</title></head>
-						<body style="font-family: system-ui; text-align: center; padding: 50px;">
-							<h1>Authentication Failed</h1>
-							<p>Error: ${error}</p>
-							<p>You can close this window.</p>
-						</body>
-					</html>
-				`);
+				res.end(resultPage("Sign-in failed", `Error: ${error}`));
 				resolved = true;
 				clearTimeout(timeout);
 				server.close();
@@ -120,17 +134,12 @@ export async function runOAuthFlow(): Promise<OAuthResult> {
 
 			if (!(code && authId)) {
 				res.writeHead(400, { "Content-Type": "text/html" });
-				res.end(`
-					<!DOCTYPE html>
-					<html>
-						<head><title>Authentication Failed</title></head>
-						<body style="font-family: system-ui; text-align: center; padding: 50px;">
-							<h1>Authentication Failed</h1>
-							<p>Missing authorization code. Please try again.</p>
-							<p>You can close this window.</p>
-						</body>
-					</html>
-				`);
+				res.end(
+					resultPage(
+						"Sign-in failed",
+						`Missing authorization code. Please try again.`
+					)
+				);
 				resolved = true;
 				clearTimeout(timeout);
 				server.close();
@@ -138,19 +147,11 @@ export async function runOAuthFlow(): Promise<OAuthResult> {
 				return;
 			}
 
-			if (returnedState && returnedState !== state) {
+			if (returnedState !== state) {
 				res.writeHead(400, { "Content-Type": "text/html" });
-				res.end(`
-					<!DOCTYPE html>
-					<html>
-						<head><title>Authentication Failed</title></head>
-						<body style="font-family: system-ui; text-align: center; padding: 50px;">
-							<h1>Authentication Failed</h1>
-							<p>State mismatch. Please try again.</p>
-							<p>You can close this window.</p>
-						</body>
-					</html>
-				`);
+				res.end(
+					resultPage("Sign-in failed", `State mismatch. Please try again.`)
+				);
 				resolved = true;
 				clearTimeout(timeout);
 				server.close();
@@ -186,17 +187,12 @@ export async function runOAuthFlow(): Promise<OAuthResult> {
 				setApiKey(tokenData.api_key);
 
 				res.writeHead(200, { "Content-Type": "text/html" });
-				res.end(`
-					<!DOCTYPE html>
-					<html>
-						<head><title>Authentication Successful</title></head>
-						<body style="font-family: system-ui; text-align: center; padding: 50px;">
-							<h1>Authentication Successful</h1>
-							<p>You are now logged in to Gloss CLI.</p>
-							<p>You can close this window and return to your terminal.</p>
-						</body>
-					</html>
-				`);
+				res.end(
+					resultPage(
+						"Signed in",
+						"Gloss CLI is ready. You can return to your terminal."
+					)
+				);
 
 				resolved = true;
 				clearTimeout(timeout);
@@ -208,17 +204,12 @@ export async function runOAuthFlow(): Promise<OAuthResult> {
 				});
 			} catch (err) {
 				res.writeHead(500, { "Content-Type": "text/html" });
-				res.end(`
-					<!DOCTYPE html>
-					<html>
-						<head><title>Authentication Failed</title></head>
-						<body style="font-family: system-ui; text-align: center; padding: 50px;">
-							<h1>Authentication Failed</h1>
-							<p>${err instanceof Error ? err.message : "Unknown error"}</p>
-							<p>You can close this window.</p>
-						</body>
-					</html>
-				`);
+				res.end(
+					resultPage(
+						"Sign-in failed",
+						`${err instanceof Error ? err.message : "Unknown error"}`
+					)
+				);
 				resolved = true;
 				clearTimeout(timeout);
 				server.close();
@@ -234,14 +225,18 @@ export async function runOAuthFlow(): Promise<OAuthResult> {
 			authUrl.searchParams.set("redirect_uri", redirectUri);
 			authUrl.searchParams.set("state", state);
 
+			if (!openBrowser) {
+				console.log(`\nTo sign in, visit: ${authUrl.toString()}\n`);
+				return;
+			}
 			console.log("\nOpening browser for authentication...");
 			console.log(
 				`If the browser doesn't open, visit: ${authUrl.toString()}\n`
 			);
-
-			// Dynamic import for ESM compatibility
-			const open = (await import("open")).default;
-			await open(authUrl.toString());
+			const { default: open } = await import("open");
+			await open(authUrl.toString()).catch(() => {
+				// The URL is already printed, so a missing browser is not fatal.
+			});
 		});
 
 		server.on("error", (err) => {

@@ -12,6 +12,7 @@ import { components } from "./_generated/api";
  */
 import { internalMutation, type MutationCtx } from "./_generated/server";
 import { authComponent } from "./auth";
+import { recount } from "./lib/stats";
 import { hashUrl, normalizeUrl } from "./lib/url";
 
 // ─── Seed data ──────────────────────────────────────
@@ -357,6 +358,7 @@ export const run = internalMutation({
 			const urlHash = await hashUrl(normalized);
 			const domain = new URL(normalized).hostname.replace(/^www\./, "");
 			const id = await ctx.db.insert("highlights", {
+				savedAt: Date.now(),
 				userId: seedUser(userIds, h.user),
 				url: normalized,
 				urlHash,
@@ -457,6 +459,7 @@ export const run = internalMutation({
 			const urlHash = await hashUrl(normalized);
 			const domain = new URL(normalized).hostname.replace(/^www\./, "");
 			const id = await ctx.db.insert("bookmarks", {
+				savedAt: Date.now(),
 				userId: seedUser(userIds, b.user),
 				url: normalized,
 				urlHash,
@@ -607,6 +610,8 @@ export const run = internalMutation({
 			}
 		}
 		console.log(`Created ${commentData.length} comments`);
+
+		for (const userId of Object.values(userIds)) await recount(ctx, userId);
 
 		console.log("\n=== Seed Complete ===");
 		console.log("Test users: agucova, alicechen, bobm, carol, danw, evej");

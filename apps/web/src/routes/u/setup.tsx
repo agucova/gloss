@@ -1,7 +1,7 @@
 import { api } from "@convex/_generated/api";
 import { cn } from "@gloss/dashboard";
 import { useForm } from "@tanstack/react-form";
-import { createFileRoute, redirect, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useMutation, useQuery } from "convex/react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -11,27 +11,28 @@ import Loader from "@/components/loader";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { authClient } from "@/lib/auth-client";
-import { hasCompletedWelcome } from "@/lib/onboarding";
+import { errorMessage } from "@/lib/errors";
+import { nextOnboardingStep } from "@/lib/onboarding";
+import { requireSession } from "@/lib/require-session";
+import { sanitizeReturnTo } from "@/lib/return-to";
 
 const USERNAME_PATTERN = /^[a-zA-Z0-9_]+$/;
 
 export const Route = createFileRoute("/u/setup")({
 	component: UsernameSetupPage,
-	beforeLoad: async () => {
-		const session = await authClient.getSession();
-		if (!session.data) {
-			redirect({
-				to: "/login",
-				throw: true,
-			});
-		}
-		return { session: session.data };
-	},
+	validateSearch: (search: Record<string, unknown>): { returnTo?: string } => ({
+		returnTo: typeof search.returnTo === "string" ? search.returnTo : undefined,
+	}),
+	beforeLoad: requireSession,
+	head: () => ({ meta: [{ title: "Choose a username · Gloss" }] }),
 });
 
 function UsernameSetupPage() {
 	const navigate = useNavigate();
+	const returnTo = sanitizeReturnTo(
+		Route.useSearch().returnTo,
+		window.location.origin
+	);
 	const [checkingUsername, setCheckingUsername] = useState("");
 	const [debouncedUsername, setDebouncedUsername] = useState("");
 
@@ -44,22 +45,20 @@ function UsernameSetupPage() {
 		debouncedUsername.length >= 3 ? { username: debouncedUsername } : "skip"
 	);
 
-	// Redirect if user already has a username. Returning users with a username
-	// skip straight to their profile; first-timers route through /welcome to
-	// offer the Curius import.
+	// Covers both arriving here with a username and having just claimed one.
 	useEffect(() => {
 		if (!profile?.username) return;
-		navigate({
-			to: hasCompletedWelcome() ? `/u/${profile.username}` : "/welcome",
-		});
-	}, [profile?.username, navigate]);
+		if (returnTo) {
+			window.location.replace(returnTo);
+			return;
+		}
+		void navigate({ to: nextOnboardingStep(profile), replace: true });
+	}, [profile, navigate, returnTo]);
 
 	// Debounce username check
 	useEffect(() => {
 		const timer = setTimeout(() => {
-			if (checkingUsername.length >= 3) {
-				setDebouncedUsername(checkingUsername);
-			}
+			setDebouncedUsername(checkingUsername);
 		}, 300);
 		return () => clearTimeout(timer);
 	}, [checkingUsername]);
@@ -71,12 +70,8 @@ function UsernameSetupPage() {
 		onSubmit: async ({ value }) => {
 			try {
 				await setUsernameMutation({ username: value.username.toLowerCase() });
-				toast.success("Username set successfully!");
-				navigate({ to: "/welcome" });
 			} catch (err) {
-				toast.error(
-					err instanceof Error ? err.message : "Failed to set username"
-				);
+				toast.error(errorMessage(err, "Couldn't claim that username."));
 			}
 		},
 		validators: {
@@ -101,26 +96,24 @@ function UsernameSetupPage() {
 		);
 	}
 
-	const isAvailable = availability?.available;
+	// The result describes the debounced name, so it only counts once typing
+	// has settled on that same name.
+	const isSettled = checkingUsername === debouncedUsername;
+	const isLongEnough = checkingUsername.length >= 3;
+	const isAvailable = isSettled && availability?.available;
 	const checkingAvailability =
-		debouncedUsername.length >= 3 && availability === undefined;
-	const showAvailability =
-		debouncedUsername.length >= 3 && !checkingAvailability;
+		isLongEnough && (!isSettled || availability === undefined);
+	const showAvailability = isLongEnough && !checkingAvailability;
 
 	return (
 		<div className="flex min-h-[calc(100vh-4rem)] flex-col items-center justify-center px-6 py-16">
-			<div
-				aria-hidden="true"
-				className="pointer-events-none absolute top-1/3 h-72 w-72 rounded-full bg-amber-100/30 blur-3xl dark:bg-amber-500/5"
-			/>
-
 			<div className="relative w-full max-w-sm">
 				<div className="mb-10 text-center">
 					<h1 className="text-lg font-medium tracking-tight text-foreground">
 						Choose your username
 					</h1>
 					<p className="mt-2 text-sm leading-relaxed text-muted-foreground">
-						This will be your profile URL: gloss.space/u/
+						Friends will find you at gloss.space/u/
 						<span className="font-medium text-foreground">
 							{checkingUsername || "username"}
 						</span>
@@ -138,7 +131,10 @@ function UsernameSetupPage() {
 					<form.Field name="username">
 						{(field) => (
 							<div className="space-y-2">
-								<Label className="text-xs font-normal text-muted-foreground">
+								<Label
+									className="text-xs font-normal text-muted-foreground"
+									htmlFor={field.name}
+								>
 									Username
 								</Label>
 								<div className="relative">
@@ -166,12 +162,14 @@ function UsernameSetupPage() {
 									<p
 										className={cn(
 											"text-xs",
-											isAvailable ? "text-green-600" : "text-destructive"
+											isAvailable
+												? "text-green-700 dark:text-green-500"
+												: "text-destructive"
 										)}
 									>
 										{isAvailable
-											? "Username is available"
-											: "Username is already taken"}
+											? "Available"
+											: (availability?.reason ?? "That one isn't available")}
 									</p>
 								)}
 
@@ -193,15 +191,11 @@ function UsernameSetupPage() {
 								}
 								type="submit"
 							>
-								{state.isSubmitting ? "Setting username..." : "Claim username"}
+								{state.isSubmitting ? "Claiming" : "Claim username"}
 							</Button>
 						)}
 					</form.Subscribe>
 				</form>
-
-				<p className="mt-6 text-center text-xs text-muted-foreground">
-					You can change your username later in your profile settings.
-				</p>
 			</div>
 		</div>
 	);

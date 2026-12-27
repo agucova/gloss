@@ -12,7 +12,7 @@ export function LandingHero() {
 				</HighlightMark>{" "}
 				together.
 			</h1>
-			<p className="max-w-[30ch] text-lg leading-relaxed text-landing-ink-muted sm:text-xl">
+			<p className="max-w-[36ch] text-lg leading-relaxed text-pretty text-landing-ink-muted sm:text-xl">
 				Save what you highlight. See what your friends marked.
 			</p>
 			<div className="flex flex-wrap items-center gap-6">

@@ -11,5 +11,6 @@ routes = [{ pattern = "gloss.space/*", zone_name = "gloss.space" }]
 [assets]
 directory = "dist"
 binding = "ASSETS"
-# Serve index.html for SPA routing (any unmatched routes)
-not_found_handling = "single-page-application"
+# Unmatched paths go to src/worker.ts, which serves the app shell for real
+# routes and a 404 for the rest.
+not_found_handling = "none"

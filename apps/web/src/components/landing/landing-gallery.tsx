@@ -32,15 +32,15 @@ export function LandingGallery() {
 					<div className="flex items-center gap-2.5">
 						<span aria-hidden="true" className="h-1.5 w-1.5 bg-landing-ink" />
 						<span className="text-[11px] font-medium tracking-[0.14em] text-landing-ink-muted uppercase">
-							Lately
+							Public
 						</span>
 					</div>
 					<h2 className="max-w-[20ch] font-display text-[clamp(1.75rem,3.5vw,2.5rem)] leading-[1.12] tracking-[-0.014em] text-landing-ink">
-						A few things readers marked this week.
+						A few things readers marked lately.
 					</h2>
 				</div>
 				<span className="text-[13px] text-landing-ink-muted">
-					A slice of what's in the public feed.
+					Highlights people chose to make public.
 				</span>
 			</div>
 			<div className="grid grid-cols-1 gap-8 md:grid-cols-2 lg:grid-cols-3">
@@ -63,7 +63,7 @@ export function LandingGallery() {
 									</span>
 								</div>
 								<p className="font-display text-[15px] leading-[24px] text-landing-ink">
-									"{h.text}"
+									“{h.text}”
 								</p>
 								<span className="text-[11px] text-landing-ink-subtle">
 									{h.domain}

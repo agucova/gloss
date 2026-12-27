@@ -1,435 +1,281 @@
 /**
- * Anchor selectors back to a DOM Range using a cascade fallback strategy.
- * This is the "deserialization" step for restoring highlights.
+ * Find the text a selector describes in a snapshot of the page.
  */
 
+import search from "approx-string-match";
+
+import type { TextIndex } from "./text-index";
 import type {
-	AnchorOptions,
-	AnchorResult,
+	AnchorMethod,
 	AnnotationSelector,
-	RangeSelector,
-	TextPositionSelector,
-	TextQuoteSelector,
+	TextMatch,
+	TextSegment,
 } from "./types";
 
-import { fuzzySearchWithContext, recommendedMaxErrors } from "./utils/fuzzy";
-import {
-	type OffsetMapping,
-	buildTextIndex,
-	extractText,
-	getTextOffset,
-	nodeAtOffset,
-	normalizeText,
-	normalizeWithMap,
-} from "./utils/text";
-import { nodeFromXPath } from "./utils/xpath";
+import { foldText } from "./text-index";
 
-/**
- * Try to anchor using RangeSelector (XPath-based).
- * This is the fastest method but most brittle to DOM changes.
- */
-function tryRangeSelector(
-	selector: RangeSelector,
-	root: Element
-): Range | null {
-	const startNode = nodeFromXPath(selector.startContainer, root);
-	const endNode = nodeFromXPath(selector.endContainer, root);
+/** Matches at or above this are not worth looking for a better one. */
+export const CONFIDENT = 0.75;
 
-	if (!(startNode && endNode)) {
-		return null;
-	}
+/** Quotes shorter than this say too little to be placed without context. */
+const SHORT_QUOTE = 12;
+/** Quotes shorter than this match unrelated text once errors are allowed. */
+const MIN_FUZZY_QUOTE = 16;
+const MAX_FUZZY_ERRORS = 32;
+const MAX_OCCURRENCES = 1000;
+const EDGE_LENGTH = 32;
+const FUZZY_WINDOW = 20_000;
 
-	try {
-		const range = document.createRange();
-		range.setStart(startNode, selector.startOffset);
-		range.setEnd(endNode, selector.endOffset);
-		return range;
-	} catch {
-		// Invalid offsets or node types
-		return null;
-	}
+export interface AnchorOptions {
+	/**
+	 * Accept only an exact quote whose surroundings also match.
+	 *
+	 * While a page is still loading, the only copy of a quote may be one in
+	 * its navigation or a teaser. Strict matching waits for the right one.
+	 */
+	strict?: boolean;
 }
 
-/**
- * Try to anchor using TextPositionSelector (character offsets).
- * More reliable than XPath but can drift with content changes.
- */
-function tryPositionSelector(
-	selector: TextPositionSelector,
-	root: Element
-): Range | null {
-	const startResult = nodeAtOffset(root, selector.start);
-	const endResult = nodeAtOffset(root, selector.end);
-
-	if (!(startResult && endResult)) {
-		return null;
-	}
-
-	try {
-		const range = document.createRange();
-		range.setStart(startResult.node, startResult.offset);
-		range.setEnd(endResult.node, endResult.offset);
-		return range;
-	} catch {
-		// Invalid offsets
-		return null;
-	}
+function commonSuffix(a: string, b: string): number {
+	const limit = Math.min(a.length, b.length);
+	let length = 0;
+	while (length < limit && a.at(-1 - length) === b.at(-1 - length)) length++;
+	return length;
 }
 
-/**
- * Try to anchor using TextQuoteSelector with exact matching.
- * Slower but handles DOM restructuring if text is preserved.
- *
- * Uses pre-computed OffsetMapping to correctly convert normalized-space
- * indices back to raw-space offsets for DOM range creation.
- */
-function tryQuoteSelectorExact(
-	selector: TextQuoteSelector,
-	root: Element,
-	mapped: OffsetMapping
-): Range | null {
-	const normalizedPattern = normalizeText(selector.exact);
-	const index = mapped.text.indexOf(normalizedPattern);
-
-	if (index === -1) {
-		return null;
-	}
-
-	// If there might be multiple matches, use context to disambiguate
-	const secondOccurrence = mapped.text.indexOf(normalizedPattern, index + 1);
-
-	if (secondOccurrence !== -1) {
-		// Multiple matches - need to use context
-		return tryQuoteSelectorWithContext(selector, root, mapped);
-	}
-
-	return createRangeFromOffsets(
-		root,
-		mapped.toRaw(index),
-		mapped.toRaw(index + normalizedPattern.length)
-	);
+function commonPrefix(a: string, b: string): number {
+	const limit = Math.min(a.length, b.length);
+	let length = 0;
+	while (length < limit && a[length] === b[length]) length++;
+	return length;
 }
 
-/**
- * Try to anchor using TextQuoteSelector with context disambiguation.
- *
- * Passes normalized text to fuzzySearchWithContext (re-normalizing
- * already-normalized text is a no-op), then converts the returned
- * normalized indices to raw offsets via the OffsetMapping.
- */
-function tryQuoteSelectorWithContext(
-	selector: TextQuoteSelector,
-	root: Element,
-	mapped: OffsetMapping
-): Range | null {
-	const match = fuzzySearchWithContext(
-		mapped.text,
-		selector.exact,
-		selector.prefix,
-		selector.suffix,
-		0 // No errors for context-based exact search
-	);
-
-	if (!match) {
-		return null;
-	}
-
-	return createRangeFromOffsets(
-		root,
-		mapped.toRaw(match.start),
-		mapped.toRaw(match.end)
-	);
+interface Query {
+	text: string;
+	quote: string;
+	prefix: string;
+	suffix: string;
+	/** Folded offset the quote used to be at. */
+	hint: number | undefined;
 }
 
-/**
- * Try fuzzy matching as last resort.
- * Allows some edit distance errors to handle minor text changes.
- */
-function tryFuzzySelector(
-	selector: TextQuoteSelector,
-	root: Element,
-	mapped: OffsetMapping,
-	maxErrors: number,
-	positionHint?: number
-): Range | null {
-	const match = fuzzySearchWithContext(
-		mapped.text,
-		selector.exact,
-		selector.prefix,
-		selector.suffix,
-		maxErrors,
-		positionHint
-	);
-
-	if (!match) {
-		return null;
-	}
-
-	return createRangeFromOffsets(
-		root,
-		mapped.toRaw(match.start),
-		mapped.toRaw(match.end)
-	);
+interface Candidate {
+	start: number;
+	end: number;
+	/** How much of the stored context surrounds it: 0–1, null if none. */
+	context: number | null;
+	errors: number;
 }
 
-/**
- * Create a Range from character offsets in a root element.
- */
-function createRangeFromOffsets(
-	root: Element,
+function candidate(
+	{ text, prefix, suffix }: Query,
 	start: number,
-	end: number
-): Range | null {
-	const startResult = nodeAtOffset(root, start);
-	const endResult = nodeAtOffset(root, end);
-
-	if (!(startResult && endResult)) {
-		return null;
-	}
-
-	try {
-		const range = document.createRange();
-		range.setStart(startResult.node, startResult.offset);
-		range.setEnd(endResult.node, endResult.offset);
-		return range;
-	} catch {
-		return null;
-	}
+	end: number,
+	errors = 0
+): Candidate {
+	const total = prefix.length + suffix.length;
+	const before = text.slice(Math.max(0, start - prefix.length), start);
+	const after = text.slice(end, end + suffix.length);
+	return {
+		start,
+		end,
+		errors,
+		context:
+			total === 0
+				? null
+				: (commonSuffix(before, prefix) + commonPrefix(after, suffix)) / total,
+	};
 }
 
-/**
- * Verify that a range's text matches the expected quote.
- */
-function validateQuote(range: Range, expectedText: string): boolean {
-	const actualText = normalizeText(range.toString());
-	const expected = normalizeText(expectedText);
-	return actualText === expected;
-}
-
-/**
- * Quick context validation for fast-path strategies.
- * Checks whether the text surrounding the range matches the stored prefix/suffix.
- * Returns null if no context is available (empty prefix AND suffix).
- * Returns true/false for context match/mismatch.
- *
- * Uses normalized substring containment — no fuzzy matching, negligible cost.
- *
- * @param fullText - The root's raw text, supplied by the caller so a batch of
- * anchor calls extracts it once
- */
-function quickContextMatch(
-	root: Element,
-	range: Range,
-	quote: TextQuoteSelector,
-	fullText: string
-): boolean | null {
-	if (!quote.prefix && !quote.suffix) {
-		return null; // No context stored — caller decides confidence
-	}
-
-	const startOffset = getTextOffset(
-		root,
-		range.startContainer,
-		range.startOffset
-	);
-	const endOffset = getTextOffset(root, range.endContainer, range.endOffset);
-
-	if (startOffset === -1 || endOffset === -1) {
-		return false;
-	}
-
-	let matches = 0;
-	let checks = 0;
-
-	if (quote.prefix) {
-		checks++;
-		const textBefore = normalizeText(
-			fullText.slice(
-				Math.max(0, startOffset - quote.prefix.length - 5),
-				startOffset
-			)
-		);
-		if (textBefore.includes(normalizeText(quote.prefix))) {
-			matches++;
+/** Best candidate by errors and context, then by distance from the hint. */
+function pickBest(
+	candidates: Candidate[],
+	hint: number | undefined
+): Candidate | null {
+	let best: Candidate | null = null;
+	let bestScore = Number.NEGATIVE_INFINITY;
+	for (const option of candidates) {
+		const length = Math.max(1, option.end - option.start);
+		const distance = hint === undefined ? 0 : Math.abs(option.start - hint);
+		const score =
+			(option.context ?? 0) -
+			(option.errors / length) * 4 -
+			// Only ever breaks ties: at most 0.01 however far away.
+			0.01 * (distance / (distance + 5000));
+		if (score > bestScore) {
+			best = option;
+			bestScore = score;
 		}
 	}
+	return best;
+}
 
-	if (quote.suffix) {
-		checks++;
-		const textAfter = normalizeText(
-			fullText.slice(endOffset, endOffset + quote.suffix.length + 5)
-		);
-		if (textAfter.includes(normalizeText(quote.suffix))) {
-			matches++;
-		}
+function findExact(
+	query: Query,
+	quote = query.quote
+): (Candidate & { occurrences: number }) | null {
+	const candidates: Candidate[] = [];
+	let start = query.text.indexOf(quote);
+	while (start !== -1 && candidates.length < MAX_OCCURRENCES) {
+		candidates.push(candidate(query, start, start + quote.length));
+		start = query.text.indexOf(quote, start + 1);
 	}
-
-	return matches === checks;
+	const best = pickBest(candidates, query.hint);
+	return best && { ...best, occurrences: candidates.length };
 }
 
 /**
- * Anchor a selector back to a DOM Range using cascade fallback.
- *
- * Tries strategies in order of speed/precision:
- * 1. RangeSelector (XPath) - fastest, verify text matches
- * 2. TextPositionSelector (offsets) - fast, verify text matches
- * 3. TextQuoteSelector (exact) - slower, uses context for disambiguation
- * 4. Fuzzy matching - slowest, allows edit distance errors
- *
- * @param selector - The stored selector to anchor
- * @param options - Optional configuration
- * @returns AnchorResult with range and method, or null if all strategies fail
- *
- * @example
- * ```typescript
- * const result = await anchor(storedSelector);
- * if (result) {
- *   console.log(`Anchored via ${result.method} with ${result.confidence} confidence`);
- *   highlightRange(result.range);
- * }
- * ```
+ * Match a long quote by its two ends, tolerating edits in between that are
+ * too large for approximate matching, such as an inserted sentence.
+ */
+function findByEdges(query: Query): Candidate | null {
+	const { quote, text } = query;
+	if (quote.length < EDGE_LENGTH * 3) return null;
+	const head = findExact({ ...query, suffix: "" }, quote.slice(0, EDGE_LENGTH));
+	if (!head) return null;
+	const tailStart = text.indexOf(quote.slice(-EDGE_LENGTH), head.end);
+	if (tailStart === -1) return null;
+	const end = tailStart + EDGE_LENGTH;
+	const length = end - head.start;
+	if (length < quote.length * 0.7 || length > quote.length * 1.4) return null;
+	return candidate(query, head.start, end, Math.abs(length - quote.length));
+}
+
+function findFuzzy(query: Query): Candidate | null {
+	const { quote, text, hint } = query;
+	if (quote.length < MIN_FUZZY_QUOTE) return null;
+	const maxErrors = Math.min(MAX_FUZZY_ERRORS, Math.floor(quote.length * 0.15));
+
+	const searchWithin = (from: number, to: number): Candidate | null =>
+		pickBest(
+			search(text.slice(from, to), quote, maxErrors).map((match) =>
+				candidate(query, match.start + from, match.end + from, match.errors)
+			),
+			hint
+		);
+
+	if (hint !== undefined) {
+		const nearby = searchWithin(
+			Math.max(0, hint - FUZZY_WINDOW),
+			hint + quote.length + FUZZY_WINDOW
+		);
+		if (nearby) return nearby;
+	}
+	return searchWithin(0, text.length);
+}
+
+function rangeOver(first: TextSegment, last: TextSegment): Range {
+	const range = document.createRange();
+	range.setStart(first.node, first.start);
+	range.setEnd(last.node, last.end);
+	return range;
+}
+
+function toMatch(
+	index: TextIndex,
+	{ start, end, errors, context }: Candidate,
+	method: AnchorMethod
+): TextMatch | null {
+	const raw = index.toRaw(start, end);
+	const all = index.segments(raw.start, raw.end);
+	const first = all[0];
+	if (!first) return null;
+
+	// A range cannot cross a shadow boundary; the part in the first tree is
+	// still worth showing.
+	const root = first.node.getRootNode();
+	const segments = all.filter(({ node }) => node.getRootNode() === root);
+	const last = segments.at(-1) ?? first;
+
+	const range = rangeOver(first, last);
+	const parts: Range[] = [];
+	let partStart = first;
+	for (const [i, segment] of segments.entries()) {
+		const next = segments[i + 1];
+		if (next && !next.afterAside) continue;
+		parts.push(rangeOver(partStart, segment));
+		if (next) partStart = next;
+	}
+
+	const similarity = Math.max(0, 1 - errors / (end - start));
+	const certainty =
+		method === "position" ? 1 : context === null ? 0.8 : 0.5 + 0.5 * context;
+	return { range, parts, segments, method, confidence: certainty * similarity };
+}
+
+/** Matches in hidden text give way to any later match in the open. */
+const ASIDE_CONFIDENCE = 0.5;
+
+/**
+ * Locate a selector's text, or return null when nothing on the page is a
+ * good enough match.
  */
 export function anchor(
 	selector: AnnotationSelector,
+	index: TextIndex,
 	options: AnchorOptions = {}
-): AnchorResult | null {
-	const {
-		root = document.body,
-		maxFuzzyErrors,
-		positionHint,
-		textIndex,
-	} = options;
-	const expectedText = selector.quote.exact;
+): TextMatch | null {
+	const visible = toQuery(selector, index);
+	if (visible.quote.length === 0) return null;
+	const match = matchExact(visible, index, options);
+	if (match) return match;
 
-	// Text access is deferred and memoized so a selector that anchors by XPath
-	// or offset never scans the document, and one that falls through scans it
-	// once. A caller-supplied index short-circuits both steps.
-	let rawText: string | undefined;
-	let mapping: OffsetMapping | undefined;
-	const getRawText = (): string =>
-		(rawText ??= textIndex?.rawText ?? extractText(root));
-	const getMapping = (): OffsetMapping =>
-		(mapping ??= textIndex?.mapping ?? normalizeWithMap(getRawText()));
-
-	// Strategy 1: RangeSelector (XPath-based). Skipped for selectors without
-	// DOM context (e.g., Curius-imported highlights).
-	if (selector.range) {
-		const rangeResult = tryRangeSelector(selector.range, root);
-		if (rangeResult && validateQuote(rangeResult, expectedText)) {
-			const ctx = quickContextMatch(
-				root,
-				rangeResult,
-				selector.quote,
-				getRawText()
-			);
-			if (ctx === true) {
-				return { range: rangeResult, method: "range", confidence: 1.0 };
-			}
-			if (ctx === null) {
-				// No context available — can't verify, slightly lower confidence
-				return { range: rangeResult, method: "range", confidence: 0.9 };
-			}
-			// Context mismatch — text matches but wrong occurrence, continue cascade
+	const { complete } = index;
+	const aside =
+		complete && matchExact(toQuery(selector, complete), complete, options);
+	if (aside) {
+		const element = aside.range.startContainer.parentElement;
+		// Until the page settles, wait for a copy that can be seen.
+		if (!options.strict || element?.checkVisibility()) {
+			return { ...aside, confidence: ASIDE_CONFIDENCE };
 		}
 	}
+	// An exact match that was turned down means the quote says too little.
+	if (options.strict || findExact(visible)) return null;
 
-	// Strategy 2: TextPositionSelector (character offsets). Also skipped for
-	// quote-only selectors.
-	if (selector.position) {
-		const positionResult = tryPositionSelector(selector.position, root);
-		if (positionResult && validateQuote(positionResult, expectedText)) {
-			const ctx = quickContextMatch(
-				root,
-				positionResult,
-				selector.quote,
-				getRawText()
-			);
-			if (ctx === true) {
-				return { range: positionResult, method: "position", confidence: 1.0 };
-			}
-			if (ctx === null) {
-				return { range: positionResult, method: "position", confidence: 0.9 };
-			}
-			// Context mismatch — continue cascade
-		}
-	}
-
-	// Quote-based strategies search normalized space (whitespace collapsed) and
-	// convert the indices they find back to raw DOM text offsets through the
-	// mapping.
-	const mapped = getMapping();
-
-	// Strategy 3: TextQuoteSelector (exact match, uses context natively)
-	const quoteResult = tryQuoteSelectorExact(selector.quote, root, mapped);
-	if (quoteResult) {
-		return { range: quoteResult, method: "quote", confidence: 0.95 };
-	}
-
-	// Strategy 4: Fuzzy matching (last resort). Without a position anchor we
-	// leave the hint undefined so fuzzy scans the full document by base score;
-	// defaulting to 0 would bias results toward the top of the page.
-	const errors = maxFuzzyErrors ?? recommendedMaxErrors(expectedText.length);
-	const hint = positionHint ?? selector.position?.start;
-	const fuzzyResult = tryFuzzySelector(
-		selector.quote,
-		root,
-		mapped,
-		errors,
-		hint
-	);
-	if (fuzzyResult) {
-		const actualText = normalizeText(fuzzyResult.toString());
-		const similarity =
-			1 -
-			Math.abs(actualText.length - expectedText.length) / expectedText.length;
-		const confidence = Math.max(0.5, Math.min(0.85, similarity * 0.85));
-
-		return { range: fuzzyResult, method: "fuzzy", confidence };
-	}
-
-	// All strategies failed
-	return null;
+	const close = findByEdges(visible) ?? findFuzzy(visible);
+	return close && toMatch(index, close, "fuzzy");
 }
 
-/**
- * Anchor multiple selectors in batch.
- * Returns a Map of ID to AnchorResult (or null for failed anchors).
- *
- * The batch shares one text snapshot of the root, so the document is
- * extracted and normalized once rather than once per selector. Anchoring
- * reads the DOM without changing its text, so the snapshot stays accurate
- * for every selector in the batch.
- *
- * @param selectors - Map or array of [id, selector] pairs
- * @param options - Optional configuration
- */
-export function anchorAll(
-	selectors: Map<string, AnnotationSelector> | [string, AnnotationSelector][],
-	options: AnchorOptions = {}
-): Map<string, AnchorResult | null> {
-	const results = new Map<string, AnchorResult | null>();
-	const entries = selectors instanceof Map ? selectors.entries() : selectors;
-
-	const root = options.root ?? document.body;
-	const batchOptions: AnchorOptions = {
-		...options,
-		root,
-		textIndex: options.textIndex ?? buildTextIndex(root),
+function toQuery(selector: AnnotationSelector, index: TextIndex): Query {
+	return {
+		text: index.folded,
+		quote: foldText(selector.quote.exact),
+		prefix: foldText(selector.quote.prefix),
+		suffix: foldText(selector.quote.suffix),
+		hint: selector.position && index.toFolded(selector.position.start),
 	};
-
-	for (const [id, selector] of entries) {
-		results.set(id, anchor(selector, batchOptions));
-	}
-
-	return results;
 }
 
-/**
- * Check if a selector can be anchored (without creating a range).
- */
-export function canAnchor(
-	selector: AnnotationSelector,
-	options: AnchorOptions = {}
-): boolean {
-	return anchor(selector, options) !== null;
+function matchExact(
+	query: Query,
+	index: TextIndex,
+	options: AnchorOptions
+): TextMatch | null {
+	const { quote } = query;
+
+	// Unchanged pages: the text is exactly where it was.
+	if (query.hint !== undefined && query.text.startsWith(quote, query.hint)) {
+		const same = candidate(query, query.hint, query.hint + quote.length);
+		if (same.context === null || same.context === 1) {
+			return toMatch(index, same, "position");
+		}
+	}
+
+	const exact = findExact(query);
+	if (!exact) return null;
+	const isShort = quote.length < SHORT_QUOTE;
+	let acceptable: boolean;
+	if (exact.context === null) {
+		// Nothing tells repeats apart. A long quote is probably the same
+		// passage shown twice; a short one is probably a common phrase.
+		acceptable =
+			exact.occurrences === 1 ||
+			query.hint !== undefined ||
+			!(options.strict || isShort);
+	} else {
+		const lenient = isShort ? 0.25 : 0;
+		acceptable = exact.context >= (options.strict ? 0.5 : lenient);
+	}
+	return acceptable ? toMatch(index, exact, "quote") : null;
 }

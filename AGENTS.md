@@ -24,6 +24,8 @@ bunx convex dev          # Links/creates a dev deployment; writes .env.local
 # Then set server-side secrets on the Convex backend:
 bunx convex env set BETTER_AUTH_SECRET "$(openssl rand -base64 32)"
 bunx convex env set SITE_URL http://localhost:3001
+bunx convex env set EXTENSION_ORIGINS chrome-extension://hkbgoegikcjdlbffdclhgeppefbekjpo
+bunx convex env set ALLOW_DEV_MINT true   # Dev only: enables seeding and e2e users
 bun run convex:seed      # Optional: seed sample data (seed:run internal mutation)
 ```
 
@@ -31,7 +33,7 @@ bun run convex:seed      # Optional: seed sample data (seed:run internal mutatio
 
 ```bash
 bun run convex:dev       # Watcher: pushes schema + function changes on save
-bun run convex:deploy    # Push to prod deployment (uses CONVEX_DEPLOY_KEY)
+bun run convex:deploy    # Push to the production deployment
 bun run convex:seed      # Run convex/seed.ts (internal mutation)
 bunx convex env list     # Inspect backend env vars
 bunx convex data <table> # Peek table contents
@@ -42,14 +44,26 @@ Schema changes are applied automatically by `convex dev` when editing `convex/sc
 ### Testing
 
 ```bash
-bun run test             # convex-test unit tests via Vitest (edge-runtime)
-bun run test:watch
-bun run e2e              # Playwright (web + extension projects)
-bun run e2e:web
-bun run e2e:extension
+bun run test             # All unit tests
+bun run test:convex      # convex-test via Vitest (edge-runtime)
+bun run test:packages    # anchoring, curius, cli, dashboard (bun test)
+bun run test:apps        # extension and web helpers (bun test)
+bun run e2e:web          # Playwright; starts the web dev server if needed
+bun run e2e:extension    # Builds the development extension first
+bun run e2e:cli
 ```
 
-Unit tests live alongside Convex functions (`convex/*.test.ts`). They must pass `import.meta.glob("./**/!(*.test).*s")` as the second arg to `convexTest` so the package can find `_generated/` under Bun's hoisted `node_modules`.
+Unit tests live alongside Convex functions (`convex/*.test.ts`). They must pass `import.meta.glob(["./**/*.ts", "./**/*.js", "!./**/*.test.ts"])` as the second arg to `convexTest` so the package can find `_generated/` under Bun's hoisted `node_modules`.
+
+E2E tests run against the Convex dev deployment, so push function changes (`convex dev`) before running them. Conventions:
+
+- Create users with the `newUser` fixture and put data in place with `e2e/fixtures/data.ts`, which calls Convex as that user. Never depend on seed data or live third-party sites; `articleUrl()` gives each test its own page.
+- Sign in with the `signIn` fixture. It stores the session once, so signing out can be tested.
+- Highlights are painted with `CSS.highlights` and have no elements. Use `e2e/fixtures/highlights.ts` to read, create and open them.
+- No test may reach the real curius.app. The server answers Curius requests of `.test` users from a stand-in, set up per user with `curius()` or `connectCurius()` in `e2e/fixtures/curius.ts`; `timings` there shortens waits such as the 30-second hold. In extension tests curius.app itself resolves to a local login page, and a test fails if the browser calls Curius' API.
+- To show that something is not sent, save a control item after it and wait for that one.
+- Find elements by role and accessible name, and wait on assertions rather than timeouts.
+- `GLOSS_EXT_OUT_DIR=.output-x` on both the build and the test run keeps parallel extension builds apart.
 
 ### Code Quality
 
@@ -58,7 +72,7 @@ bun run lint             # oxlint
 bun run lint:fix         # oxlint --fix + oxfmt --write
 bun run format           # oxfmt --write
 bun run format:check     # oxfmt --check
-bun run check-types      # tsc --noEmit across workspaces
+bun run check-types      # tsc --noEmit across workspaces (TypeScript 7)
 ```
 
 ### Browser Extension (WXT)
@@ -66,14 +80,16 @@ bun run check-types      # tsc --noEmit across workspaces
 ```bash
 bun run dev:ext          # Dev mode with hot reload (port 5555, Chrome)
 bun run dev:ext:firefox
-bun run build:ext        # Build for Chrome
+bun run build:ext        # Release build for Chrome (production backend)
 bun run build:ext:firefox
-bun run zip:ext          # Package extension as ZIP
+bun run build:ext:dev    # Development build (dev backend), used by e2e
+bun run zip:ext:store    # Chrome Web Store package
+bun run zip:ext:firefox  # Firefox Add-ons package and sources
 ```
 
-`wxt.config.ts` sets `envDir` to the monorepo root, so builds read `VITE_CONVEX_URL` and `VITE_CONVEX_SITE_URL` from the root `.env`. Both are required: the config asserts them before Vite bundles and aborts the build if either is missing, and `apps/extension/utils/env.ts` re-checks at module load. Nothing falls back to a default deployment — every surface (background, popup, newtab, auth client) resolves its backend through `utils/env.ts`.
+`wxt.config.ts` sets `envDir` to the monorepo root, so development builds read `VITE_CONVEX_URL` and `VITE_CONVEX_SITE_URL` from `.env` and release builds from `.env.production`. Both are required: the config asserts them before Vite bundles and aborts the build if either is missing, and `apps/extension/utils/env.ts` re-checks at module load. Nothing falls back to a default deployment — every surface (background, popup, newtab, auth client) resolves its backend through `utils/env.ts`.
 
-The manifest pins the extension's identity so the origin stays stable across profiles and machines: `key` (Chrome, ID `inklijjmhnlalgejlbidankakioccijc`) and `browser_specific_settings.gecko.id` (Firefox, `gloss@gloss.space`). The Convex backend allowlists `chrome-extension://<id>` in `EXTENSION_ORIGINS` for the Better-Auth CORS handshake, so changing `key` invalidates every deployment's allowlist.
+The manifest pins the extension's identity so the origin stays stable across profiles and machines: `key` (Chrome, ID `hkbgoegikcjdlbffdclhgeppefbekjpo`) and `browser_specific_settings.gecko.id` (Firefox, `gloss@gloss.space`). The Convex backend allowlists `chrome-extension://<id>` in `EXTENSION_ORIGINS` for the Better-Auth CORS handshake, so changing `key` invalidates every deployment's allowlist.
 
 ## Architecture
 
@@ -93,12 +109,12 @@ convex/         # Convex backend: schema, queries/mutations/actions, HTTP routes
 packages/
   anchoring/    # W3C Web Annotation selectors (range/text-position/text-quote)
   cli/          # @gloss-space/cli + MCP server (tsup build, read-only API key access)
-  config/       # Shared tsconfig
+  config/       # Shared tsconfig and release-build env handling
   curius/       # Reverse-engineered Curius client (highlight import)
   dashboard/    # Shared dashboard UI components
-  fonts/        # Inter + font helpers
+  fonts/        # Satoshi and Gambarino
 
-e2e/            # Playwright: e2e/web/, e2e/extension/, fixtures/
+e2e/            # Playwright: web/, extension/, cli/, fixtures/
 ```
 
 ### Data Flow
@@ -114,6 +130,7 @@ Queries / mutations / actions go in `convex/<module>.ts`:
 
 ```typescript
 import { v } from "convex/values";
+
 import { query, mutation } from "./_generated/server";
 import { requireAuth } from "./lib/auth";
 
@@ -146,7 +163,8 @@ Edit `convex/http.ts` (router). Use `httpAction` for the handler; CORS helpers a
 
 Client env (web + extension) is split across two places:
 
-- `.env` — shape in `.env.example`. `VITE_WEB_URL` lives here
+- `.env` — development values, shape in `.env.example`. `VITE_WEB_URL` lives here
+- `.env.production` — committed, public production URLs. Release builds use only these: `packages/config/release-env.mjs` discards inherited `VITE_*` values, because devenv and bun export `.env` into the shell. `GLOSS_ENV_FROM_SHELL=true` opts out
 - `.env.local` — auto-generated by `convex dev`, holds `CONVEX_URL`, `CONVEX_SITE_URL`, `CONVEX_DEPLOYMENT`. Do NOT commit
 
 Web clients and the extension read `VITE_CONVEX_URL` and `VITE_CONVEX_SITE_URL` (Vite replaces at build time). Because they are inlined, the built artifact has no runtime override — a build run against the wrong `.env` ships an extension permanently wired to that deployment, which is why both are hard requirements rather than defaulted.
@@ -155,10 +173,12 @@ Convex backend env is NOT in `.env` — set with `bunx convex env set NAME value
 
 - `BETTER_AUTH_SECRET` (required, ≥32 chars)
 - `SITE_URL` (required — Better-Auth CORS origin)
-- `EXTENSION_ORIGINS` (required for extension auth — comma-separated extension origins, e.g. `chrome-extension://inklijjmhnlalgejlbidankakioccijc`)
+- `EXTENSION_ORIGINS` (required for extension auth — comma-separated extension origins, e.g. `chrome-extension://hkbgoegikcjdlbffdclhgeppefbekjpo`)
 - `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` (optional)
 - `APPLE_CLIENT_ID` / `APPLE_CLIENT_SECRET` (optional)
 - `RESEND_API_KEY` / `EMAIL_FROM` (optional — magic-link email)
+- `CURIUS_SESSION_KEYS` (required to connect Curius — encrypts stored Curius logins. Comma-separated `version:key` pairs, each key 32 random bytes in base64, e.g. `v1:<key>`; the last one encrypts. Never reuse a key between deployments)
+- `ALLOW_DEV_MINT` (dev and CI previews only — enables seeding and the `/api/_dev/*` test endpoints; never set it in production)
 
 ---
 
@@ -245,3 +265,24 @@ Knowledge workers—researchers, writers, analysts—who highlight text for rete
 4. **Respect the reader's context** — Users are mid-thought when highlighting. Interactions should be fast, quiet, and non-disruptive.
 
 5. **Gallery over feed** — When displaying highlights, prefer considered curation (cards, collections) over infinite scroll. Quality of attention over quantity.
+
+<!-- BEGIN:convex-agent-rules -->
+
+## This is NOT the Convex you know
+
+<!-- prettier-ignore -->
+This version of Convex may differ from your training data: APIs, conventions and
+recommended components may all have changed. Before writing any Convex code,
+read `node_modules/convex/docs/what-to-use-when.md` first, then the relevant
+guide in `node_modules/convex/docs/`. They match the installed version.
+
+<!-- prettier-ignore -->
+If your user has no Convex account, `npx convex dev` runs a backend on this
+machine only. To put the app online without an account, follow
+`node_modules/convex/docs/auth.md`.
+
+`npx convex dev` adds this block back if it's removed, so commit it with your
+work.
+
+<!-- To turn this off, run npx convex ai-files disable. -->
+<!-- END:convex-agent-rules -->

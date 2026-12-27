@@ -45,7 +45,6 @@
 		"switch-case-braces": "off",
 		"capitalized-comments": "off",
 		"jsx-props-no-spreading": "off",
-		"consistent-type-specifier-style": "off",
 		"prefer-destructuring": "off",
 		"no-console": "off",
 		"max-params": "off",
@@ -58,7 +57,6 @@
 		"prefer-named-capture-group": "off",
 		"no-warning-comments": "off",
 		"no-inline-comments": "off",
-		"line-comment-position": "off",
 		"max-classes-per-file": "off",
 		"no-void": "off",
 		"no-underscore-dangle": "off",
@@ -72,7 +70,6 @@
 		"default-case": "off",
 		"react/no-danger": "off",
 		"no-shadow": "off",
-		"no-restricted-syntax": "off",
 		"no-restricted-globals": "off",
 		"no-restricted-imports": "off",
 		"no-restricted-properties": "off",
@@ -80,7 +77,6 @@
 		"max-nested-callbacks": "off",
 		"react/jsx-max-depth": "off",
 		"react/jsx-props-no-spreading": "off",
-		"react/prefer-read-only-props": "off",
 
 		// ── Import plugin noisy rules ──
 		"import/no-unassigned-import": "off",
@@ -92,7 +88,6 @@
 		"import/prefer-default-export": "off",
 
 		// ── TypeScript noisy rules ──
-		"typescript/consistent-type-specifier-style": "off",
 
 		// ── Unicorn noisy rules ──
 		"unicorn/prefer-global-this": "off",
@@ -106,7 +101,6 @@
 		"unicorn/prefer-string-replace-all": "off",
 		"unicorn/no-array-for-each": "off",
 		"unicorn/no-array-reduce": "off",
-		"unicorn/prevent-abbreviations": "off",
 		"unicorn/consistent-function-scoping": "off",
 
 		// ── Node noisy rules ──
@@ -146,6 +140,9 @@
 		"react/self-closing-comp": "error",
 		"react/no-array-index-key": "error",
 		"react/button-has-type": "error",
+		// Reports every TanStack Virtual call; only the React Compiler, which
+		// this project does not run, is affected.
+		"react/incompatible-library": "off",
 
 		// ── TypeScript rules ──
 		"typescript/no-explicit-any": "error",
@@ -193,6 +190,20 @@
 		"unicorn/prefer-node-protocol": "warn"
 	},
 	"overrides": [
+		{
+			// Solid components run once and use plain closures and refs, so the
+			// React Compiler's rules do not describe them.
+			"files": [
+				"apps/extension/content-ui/**",
+				"apps/extension/entrypoints/popup/**"
+			],
+			"rules": {
+				"react/immutability": "off",
+				"react/refs": "off",
+				"react/purity": "off",
+				"react/set-state-in-effect": "off"
+			}
+		},
 		{
 			// Tests assert on values they have just constructed, so `!` after an
 			// index/find is an assertion about the fixture, not a claim about

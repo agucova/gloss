@@ -8,7 +8,7 @@ export const Route = createFileRoute("/terms")({
 	component: TermsRoute,
 	head: () => ({
 		meta: [
-			{ title: "Terms — Gloss" },
+			{ title: "Terms · Gloss" },
 			{
 				name: "description",
 				content:

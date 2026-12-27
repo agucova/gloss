@@ -1,3 +1,4 @@
+import { applyReleaseEnv } from "@gloss/config/release-env.mjs";
 import tailwindcss from "@tailwindcss/vite";
 import { tanstackRouter } from "@tanstack/router-plugin/vite";
 import react from "@vitejs/plugin-react";
@@ -6,6 +7,8 @@ import path from "node:path";
 import { createElement } from "react";
 import { defineConfig, type Plugin, type ResolvedConfig } from "vite";
 import lucidePreprocess from "vite-plugin-lucide-preprocess";
+
+import { CONTACT_EMAIL } from "./src/lib/contact";
 
 /**
  * The two legal documents that get a static twin in `dist/`. `source` is
@@ -33,6 +36,9 @@ const LEGAL_PAGES = [
 ] as const;
 
 const SITE_ORIGIN = "https://gloss.space";
+
+/** Public pages worth listing for crawlers. */
+const SITEMAP_PATHS = ["/", "/install", "/privacy", "/terms"];
 
 /**
  * Styling for the static twins. It leans on the custom properties the app's
@@ -292,7 +298,7 @@ function prerenderLegalPages(): Plugin {
 			<p class="legal-static__lead">${escapeHtml(page.description)}</p>
 			<article class="legal-static__prose">${rendered}</article>
 			<footer class="legal-static__footer">
-				<a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="mailto:gloss@agucova.dev">Contact</a>
+				<a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="mailto:${CONTACT_EMAIL}">Contact</a>
 			</footer>
 		</main>
 	</body>
@@ -308,27 +314,122 @@ function prerenderLegalPages(): Plugin {
 	};
 }
 
-export default defineConfig(() => ({
-	plugins: [
-		lucidePreprocess(),
-		tailwindcss(),
-		tanstackRouter({ autoCodeSplitting: true }),
-		react(),
-		prerenderLegalPages(),
-	],
-	// Load .env from monorepo root
-	envDir: path.resolve(__dirname, "../.."),
-	resolve: {
-		alias: {
-			"@": path.resolve(__dirname, "./src"),
-			"@convex": path.resolve(__dirname, "../../convex"),
+/**
+ * Writes Cloudflare's `_headers`, which covers every response served from the
+ * build output, and the sitemap.
+ *
+ * The CSP names the one Convex deployment this build talks to. Styles stay
+ * inline-able because Sonner and Base UI inject them at runtime; scripts do
+ * not. Images come from anywhere over HTTPS, since favicons and avatars live
+ * on the sites people save.
+ */
+function deployFiles(): Plugin {
+	let config: ResolvedConfig;
+
+	return {
+		name: "gloss:deploy-files",
+		apply: "build",
+		configResolved(resolved) {
+			config = resolved;
 		},
-	},
-	server: {
-		port: 3001,
-		watch: {
-			// Ignore the auto-generated route tree to prevent infinite reload loops
-			ignored: ["**/routeTree.gen.ts"],
+		generateBundle() {
+			const convexUrl = String(config.env.VITE_CONVEX_URL ?? "");
+			const convexSiteUrl = String(config.env.VITE_CONVEX_SITE_URL ?? "");
+			if (!convexUrl || !convexSiteUrl) {
+				this.error(
+					"VITE_CONVEX_URL and VITE_CONVEX_SITE_URL must be set to build the web app."
+				);
+			}
+			const csp = [
+				"default-src 'self'",
+				"script-src 'self'",
+				"style-src 'self' 'unsafe-inline'",
+				"img-src 'self' https: data: blob:",
+				"font-src 'self' data:",
+				`connect-src 'self' ${convexUrl} ${convexUrl.replace(/^http/, "ws")} ${convexSiteUrl}`,
+				"object-src 'none'",
+				"base-uri 'self'",
+				"form-action 'self'",
+				"frame-ancestors 'none'",
+			].join("; ");
+
+			this.emitFile({
+				type: "asset",
+				fileName: "_headers",
+				source: `/*
+  Content-Security-Policy: ${csp}
+  Strict-Transport-Security: max-age=31536000
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: DENY
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: camera=(), geolocation=(), microphone=(), payment=()
+
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+`,
+			});
+			this.emitFile({
+				type: "asset",
+				fileName: "sitemap.xml",
+				source: `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+${SITEMAP_PATHS.map((route) => `	<url><loc>${SITE_ORIGIN}${route}</loc></url>`).join("\n")}
+</urlset>
+`,
+			});
 		},
-	},
-}));
+	};
+}
+
+export default defineConfig(({ mode }) => {
+	applyReleaseEnv(mode);
+	return {
+		plugins: [
+			lucidePreprocess(),
+			tailwindcss(),
+			tanstackRouter({ autoCodeSplitting: true }),
+			react(),
+			prerenderLegalPages(),
+			deployFiles(),
+		],
+		// Load .env from monorepo root
+		envDir: path.resolve(import.meta.dirname, "../.."),
+		resolve: {
+			alias: {
+				"@": path.resolve(import.meta.dirname, "./src"),
+				"@convex": path.resolve(import.meta.dirname, "../../convex"),
+			},
+		},
+		build: {
+			rolldownOptions: {
+				output: {
+					// Libraries change far less often than the app, so keeping
+					// them apart lets returning visitors reuse the cached copy.
+					codeSplitting: {
+						groups: [
+							{
+								name: "react",
+								test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/,
+							},
+							{
+								name: "router",
+								test: /node_modules[\\/]@tanstack[\\/](react-router|router-core|history)[\\/]/,
+							},
+							{
+								name: "backend",
+								test: /node_modules[\\/](convex|better-auth|@convex-dev|@better-auth|@better-fetch|@simplewebauthn)[\\/]/,
+							},
+						],
+					},
+				},
+			},
+		},
+		server: {
+			port: 3001,
+			watch: {
+				// Ignore the auto-generated route tree to prevent infinite reload loops
+				ignored: ["**/routeTree.gen.ts"],
+			},
+		},
+	};
+});

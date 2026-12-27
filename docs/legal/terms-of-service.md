@@ -1,7 +1,7 @@
 # Gloss — Terms of Service
 
-**Effective date:** 2026-08-22
-**Last updated:** 2026-08-22
+**Effective date:** 2026-12-27
+**Last updated:** 2026-12-27
 
 These Terms of Service ("Terms") govern your use of the Gloss browser
 extension, the website at **https://gloss.space**, the Gloss CLI, and any
@@ -21,12 +21,18 @@ Gloss lets you highlight text on webpages, save bookmarks, and optionally
 share that activity with friends you add inside the Service. Features,
 interfaces, and limits may change over time as we improve the product.
 
+The Gloss source code is available at
+[github.com/agucova/gloss](https://github.com/agucova/gloss) under the GNU
+Affero General Public License, version 3. That license governs what you may do
+with the code. These Terms govern your use of the hosted Service, and nothing
+in them limits the rights the license gives you.
+
 ## 2. Eligibility and accounts
 
 - You must be at least **13 years old** (or the minimum age of digital
   consent in your jurisdiction, whichever is higher) to use Gloss.
 - You are responsible for keeping your login credentials and any API keys
-  secure. Notify us immediately at **gloss@agucova.dev** if you suspect
+  secure. Notify us immediately at **hello@gloss.space** if you suspect
   unauthorized access to your account.
 - You are responsible for all activity under your account, including through
   any API keys you create.
@@ -58,7 +64,7 @@ fair dealing, or quotation rights). We store the URL alongside the excerpt so
 the original source remains attributable.
 
 If you believe your copyrighted work has been used on Gloss in a way that
-constitutes infringement, send a notice to **gloss@agucova.dev** (subject:
+constitutes infringement, send a notice to **hello@gloss.space** (subject:
 "DMCA") including all information required by the DMCA (17 U.S.C. § 512) or
 the equivalent mechanism in your jurisdiction. We will respond to valid
 notices.
@@ -78,10 +84,6 @@ You agree not to use the Service to:
   circumvent authentication, rate limits, or security measures.
 - Scrape, crawl, or bulk-export data from Gloss beyond what the official API
   and CLI allow, or in violation of the rate limits they enforce.
-- Reverse-engineer the Service except to the extent permitted by applicable
-  law.
-- Use the Service to build a competing product by copying features, data, or
-  design.
 - Impersonate another person or misrepresent your affiliation with any person
   or entity.
 - Interfere with the Service, our infrastructure, or other users' enjoyment
@@ -97,14 +99,21 @@ comments, and @mentions) are opt-in. Other users you interact with are not
 employees or agents of Gloss. We do not guarantee the conduct of other users
 and are not responsible for content they share.
 
+If you connect a Curius account, you allow Gloss to access it for you, as
+described in the Privacy Policy, until you disconnect it. Only connect an
+account that is yours. While saving to Curius is on, items you share with
+"Friends and Curius" or "Anyone" are also saved there, where anyone can see
+them. Your use of Curius is subject to Curius's own terms. Gloss is not
+affiliated with Curius.
+
 If another user harasses you or violates these Terms, report them to
-**gloss@agucova.dev**.
+**hello@gloss.space**.
 
 ## 6. Browser extension
 
-The Gloss extension is distributed through browser extension catalogs —
-currently the **Chrome Web Store** and **Firefox Add-ons**. Your use of the
-extension is also subject to the terms of the store you installed it from.
+If you install the Gloss extension from a browser's extension catalog, such as
+the **Chrome Web Store** or **Firefox Add-ons**, that store's terms also apply
+to your use of it.
 The extension requests only the permissions necessary for the Service to
 function (`storage`, `offscreen`, and host access); see §4 of the Privacy
 Policy for the full list and the reason for each.
@@ -145,9 +154,8 @@ compensation.
 
 ## 11. Termination
 
-**By you.** You may close your account at any time by emailing
-**gloss@agucova.dev** from the address on the account. Deletion is handled as
-described in the Privacy Policy.
+**By you.** You may delete your account at any time from Settings. Deletion
+works as described in the Privacy Policy.
 
 **By us.** We may suspend or terminate your access immediately, with or
 without notice, if you violate these Terms, create risk or legal exposure for
@@ -167,9 +175,7 @@ will be uninterrupted, secure, error-free, or that highlights will always
 re-anchor correctly on pages that have changed.
 
 You are responsible for keeping independent backups of content that matters
-to you. The Gloss CLI can list your highlights, bookmarks, and tags as JSON,
-CSV, or Markdown with a `read`-scoped API key; for a full account export,
-email **gloss@agucova.dev**.
+to you. You can download everything in your account from Settings at any time.
 
 ## 13. Limitation of liability
 
@@ -225,4 +231,4 @@ the Service and delete your account before the effective date.
 ## 18. Contact
 
 General questions, abuse reports, DMCA notices, and other legal notices:
-**gloss@agucova.dev**.
+**hello@gloss.space**.

@@ -1,6 +1,7 @@
 import { Link } from "@tanstack/react-router";
 
 import { Logo } from "@/components/logo";
+import { CONTACT_EMAIL, REPO_URL } from "@/lib/contact";
 
 export function LandingFooter() {
 	return (
@@ -20,14 +21,14 @@ export function LandingFooter() {
 					Terms
 				</Link>
 				<a
-					href="https://github.com/agucova/gloss"
+					href={REPO_URL}
 					target="_blank"
 					rel="noopener noreferrer"
 					className="hover:text-landing-ink"
 				>
-					GitHub
+					Source (AGPL-3.0)
 				</a>
-				<a href="mailto:hello@gloss.space" className="hover:text-landing-ink">
+				<a href={`mailto:${CONTACT_EMAIL}`} className="hover:text-landing-ink">
 					Contact
 				</a>
 			</nav>

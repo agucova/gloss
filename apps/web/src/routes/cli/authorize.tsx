@@ -1,5 +1,7 @@
+import type { Id } from "@convex/_generated/dataModel";
+
 import { api } from "@convex/_generated/api";
-import { createFileRoute, redirect } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation, useQuery } from "convex/react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -7,7 +9,8 @@ import { toast } from "sonner";
 import Loader from "@/components/loader";
 import { Logo } from "@/components/logo";
 import { Button } from "@/components/ui/button";
-import { authClient } from "@/lib/auth-client";
+import { errorMessage } from "@/lib/errors";
+import { requireSession } from "@/lib/require-session";
 
 type Search = { request?: string };
 
@@ -15,27 +18,34 @@ export const Route = createFileRoute("/cli/authorize")({
 	validateSearch: (search: Record<string, unknown>): Search => ({
 		request: typeof search.request === "string" ? search.request : undefined,
 	}),
-	beforeLoad: async ({ search, location }) => {
-		const session = await authClient.getSession();
-		if (!session.data) {
-			throw redirect({
-				to: "/login",
-				search: { returnTo: location.href },
-			});
-		}
-		if (!search.request) {
-			throw redirect({ to: "/" });
-		}
-		return { session: session.data };
-	},
+	beforeLoad: requireSession,
 	component: CliAuthorizePage,
+	head: () => ({ meta: [{ title: "Authorize the CLI · Gloss" }] }),
 });
 
 function CliAuthorizePage() {
 	const { request } = Route.useSearch();
-	// biome-ignore lint/style/noNonNullAssertion: beforeLoad guarantees request is set
-	const requestId = request! as any;
+	if (!request) {
+		return (
+			<Frame>
+				<h1 className="text-lg font-medium tracking-tight text-foreground">
+					Nothing to authorize
+				</h1>
+				<p className="mt-2 text-sm leading-relaxed text-muted-foreground">
+					Run <code>gloss auth login</code> in your terminal to connect the CLI,
+					or{" "}
+					<Link className="underline underline-offset-4" to="/">
+						go home
+					</Link>
+					.
+				</p>
+			</Frame>
+		);
+	}
+	return <PendingRequest requestId={request as Id<"cliAuthPending">} />;
+}
 
+function PendingRequest({ requestId }: { requestId: Id<"cliAuthPending"> }) {
 	const pending = useQuery(api.cliAuth.getPendingRequest, { requestId });
 	const approveRequest = useMutation(api.cliAuth.approveRequest);
 	const denyRequest = useMutation(api.cliAuth.denyRequest);
@@ -44,8 +54,9 @@ function CliAuthorizePage() {
 
 	useEffect(() => {
 		if (pending?.status !== "pending" || !pending.expiresAt) return;
+		const { expiresAt } = pending;
 		const tick = () => {
-			setRemaining(Math.max(0, pending.expiresAt! - Date.now()));
+			setRemaining(Math.max(0, expiresAt - Date.now()));
 		};
 		tick();
 		const id = setInterval(tick, 1000);
@@ -84,7 +95,7 @@ function CliAuthorizePage() {
 			const { redirectUrl } = await approveRequest({ requestId });
 			window.location.replace(redirectUrl);
 		} catch (err) {
-			toast.error(err instanceof Error ? err.message : "Approval failed");
+			toast.error(errorMessage(err, "Couldn't approve this request."));
 			setSubmitting(null);
 		}
 	};
@@ -95,7 +106,7 @@ function CliAuthorizePage() {
 			const { redirectUrl } = await denyRequest({ requestId });
 			window.location.replace(redirectUrl);
 		} catch (err) {
-			toast.error(err instanceof Error ? err.message : "Deny failed");
+			toast.error(errorMessage(err, "Couldn't deny this request."));
 			setSubmitting(null);
 		}
 	};

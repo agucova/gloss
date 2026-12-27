@@ -2,16 +2,19 @@ import {
 	createRootRouteWithContext,
 	HeadContent,
 	Outlet,
+	useLocation,
 } from "@tanstack/react-router";
-import { Authenticated } from "convex/react";
+import { Authenticated, Unauthenticated } from "convex/react";
 import { lazy, Suspense } from "react";
 
-import Header from "@/components/header";
-import { PasskeyPrompt } from "@/components/passkey-prompt";
-import { ThemeProvider } from "@/components/theme-provider";
+import { PublicHeader } from "@/components/public-header";
+import { ThemeSync } from "@/components/theme-provider";
 import { Toaster } from "@/components/ui/sonner";
 
 import "../index.css";
+
+// Its menus carry the popup library, which signed-out visitors never need.
+const Header = lazy(() => import("@/components/header"));
 
 const TanStackRouterDevtools = import.meta.env.PROD
 	? () => null
@@ -26,7 +29,7 @@ export const Route = createRootRouteWithContext()({
 	head: () => ({
 		meta: [
 			{
-				title: "gloss",
+				title: "Gloss",
 			},
 			{
 				name: "description",
@@ -37,26 +40,39 @@ export const Route = createRootRouteWithContext()({
 });
 
 function RootComponent() {
+	const isProfile = useLocation({
+		select: ({ pathname }) =>
+			pathname.startsWith("/u/") && pathname !== "/u/setup",
+	});
+
 	return (
 		<>
 			<HeadContent />
-			<ThemeProvider
-				attribute="class"
-				defaultTheme="dark"
-				disableTransitionOnChange
-				storageKey="vite-ui-theme"
+			<a
+				className="sr-only z-50 rounded-md bg-background px-3 py-2 text-sm text-foreground ring-2 ring-ring focus:not-sr-only focus:fixed focus:top-2 focus:left-2"
+				href="#content"
 			>
-				<div className="grid h-svh grid-rows-[auto_1fr]">
-					<Authenticated>
+				Skip to content
+			</a>
+			<div className="flex min-h-svh flex-col">
+				<Authenticated>
+					<ThemeSync />
+					<Suspense fallback={<div className="h-14" />}>
 						<Header />
-					</Authenticated>
+					</Suspense>
+				</Authenticated>
+				{isProfile && (
+					<Unauthenticated>
+						<PublicHeader />
+					</Unauthenticated>
+				)}
+				<div className="min-w-0 flex-1 outline-none" id="content" tabIndex={-1}>
 					<Outlet />
 				</div>
-				<Toaster richColors />
-				<PasskeyPrompt />
-			</ThemeProvider>
+			</div>
+			<Toaster />
 			<Suspense fallback={null}>
-				<TanStackRouterDevtools position="bottom-left" />
+				<TanStackRouterDevtools position="bottom-right" />
 			</Suspense>
 		</>
 	);

@@ -1,120 +1,114 @@
 import { api } from "@convex/_generated/api";
 import { useQuery } from "convex/react";
-import { ArrowDownAZ, ArrowUpAZ, Search, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { ArrowDown, ArrowUp, Clock, Search } from "lucide-react";
+import { useCallback, useState } from "react";
 
+import { BookmarkCard } from "@/components/cards";
+import { BookmarkActions } from "@/components/library/item-actions";
+import {
+	EmptyState,
+	LoadMore,
+	SearchField,
+} from "@/components/library/list-parts";
+import { usePendingDeletes } from "@/components/library/pending-deletes";
 import Loader from "@/components/loader";
-import { TagFilterPills } from "@/components/profile/tag-filter-pills";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 
-import { ReadLaterList } from "./read-later-list";
+const PAGE_SIZE = 50;
 
 export function ReadLaterPage() {
-	const [searchInput, setSearchInput] = useState("");
-	const [debouncedSearch, setDebouncedSearch] = useState("");
-	const [selectedTagId, setSelectedTagId] = useState<string | null>(null);
-	const [sortOrder, setSortOrder] = useState<"asc" | "desc">("desc");
+	const [search, setSearch] = useState("");
+	const [oldestFirst, setOldestFirst] = useState(false);
 
-	useEffect(() => {
-		const timer = setTimeout(() => setDebouncedSearch(searchInput), 300);
-		return () => clearTimeout(timer);
-	}, [searchInput]);
-
-	useEffect(() => {
-		const handleKeyDown = (e: KeyboardEvent) => {
-			if (e.key === "Escape" && searchInput) {
-				setSearchInput("");
-				setDebouncedSearch("");
-			}
-		};
-		window.addEventListener("keydown", handleKeyDown);
-		return () => window.removeEventListener("keydown", handleKeyDown);
-	}, [searchInput]);
-
-	const user = useQuery(api.users.getMe);
-	const tags = useQuery(api.bookmarks.listTags, user ? {} : "skip");
-
-	if (user === undefined) {
-		return (
-			<div className="flex min-h-[calc(100vh-4rem)] items-center justify-center">
-				<Loader />
+	return (
+		<main className="mx-auto w-full max-w-4xl px-4 py-8 sm:px-6 sm:py-10">
+			<div className="mb-6 flex items-center justify-between gap-4">
+				<h1 className="text-lg font-medium text-foreground">Read later</h1>
+				<Button
+					className="text-muted-foreground"
+					onClick={() => setOldestFirst((current) => !current)}
+					size="sm"
+					variant="ghost"
+				>
+					{oldestFirst ? <ArrowUp /> : <ArrowDown />}
+					{oldestFirst ? "Oldest first" : "Newest first"}
+				</Button>
 			</div>
-		);
-	}
-
-	if (!user) {
-		return (
-			<div className="flex min-h-[calc(100vh-4rem)] flex-col items-center justify-center px-6">
-				<p className="text-sm text-muted-foreground">
-					Unable to load your bookmarks
-				</p>
+			<SearchField label="Search your reading list" onSearch={setSearch} />
+			<div className="-mx-4 mt-4 sm:mx-0">
+				<ReadLaterList oldestFirst={oldestFirst} search={search} />
 			</div>
+		</main>
+	);
+}
+
+function ReadLaterList({
+	oldestFirst,
+	search,
+}: {
+	oldestFirst: boolean;
+	search: string;
+}) {
+	const hidden = usePendingDeletes();
+	const [limit, setLimit] = useState(PAGE_SIZE);
+	const [last, setLast] = useState<ReturnType<typeof useReadLater>>();
+	const result = useReadLater(limit);
+	// Raising the limit starts a new query; keep the current rows meanwhile.
+	if (result && result !== last) setLast(result);
+	const data = result ?? last;
+
+	const isLoadingMore = result === undefined;
+	const hasMore = data ? data.items.length < data.total : false;
+	const loadNext = useCallback(() => {
+		setLimit((current) => current + PAGE_SIZE);
+	}, []);
+
+	if (!data) return <Loader />;
+
+	const query = search.toLowerCase();
+	const matches = data.items.filter(
+		(item) =>
+			!hidden.has(item._id) &&
+			(!query ||
+				[item.title, item.description, item.url].some((field) =>
+					field?.toLowerCase().includes(query)
+				))
+	);
+	// Searching and oldest-first both need the whole list, which loads a page
+	// at a time while the sentinel stays on screen.
+	const needsAll = Boolean(query) || oldestFirst;
+	const items = oldestFirst ? matches.toReversed() : matches;
+
+	if (items.length === 0 && !hasMore) {
+		return query ? (
+			<EmptyState icon={Search} title={`Nothing matches “${search}”`} />
+		) : (
+			<EmptyState icon={Clock} title="Your reading list is empty">
+				Use the clock on any bookmark in your library, or in the extension, to
+				save it for later.
+			</EmptyState>
 		);
 	}
 
 	return (
-		<div className="mx-auto w-full max-w-4xl px-6 py-10">
-			<h1 className="mb-6 text-lg font-medium text-foreground">Read Later</h1>
-
-			<div className="relative mb-4">
-				<Search className="absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-				<Input
-					className="h-10 rounded-md border-border/60 bg-muted/30 pr-9 pl-9 focus-visible:bg-background"
-					onChange={(e) => setSearchInput(e.target.value)}
-					placeholder="Search bookmarks..."
-					value={searchInput}
-				/>
-				{searchInput && (
-					<button
-						className="absolute top-1/2 right-3 -translate-y-1/2 text-muted-foreground transition-colors hover:text-foreground"
-						onClick={() => {
-							setSearchInput("");
-							setDebouncedSearch("");
-						}}
-						type="button"
-					>
-						<X className="h-4 w-4" />
-					</button>
-				)}
-			</div>
-
-			<div className="mb-4 flex items-center justify-between gap-4">
-				<div className="min-w-0 flex-1">
-					<TagFilterPills
-						isLoading={tags === undefined}
-						onSelectTag={setSelectedTagId}
-						selectedTagId={selectedTagId}
-						tags={tags ?? []}
-					/>
-				</div>
-				<Button
-					className="shrink-0 gap-1.5 text-muted-foreground"
-					onClick={() =>
-						setSortOrder((prev) => (prev === "desc" ? "asc" : "desc"))
-					}
-					size="sm"
-					variant="ghost"
-				>
-					{sortOrder === "desc" ? (
-						<>
-							<ArrowDownAZ className="h-3.5 w-3.5" />
-							<span>Newest</span>
-						</>
-					) : (
-						<>
-							<ArrowUpAZ className="h-3.5 w-3.5" />
-							<span>Oldest</span>
-						</>
-					)}
-				</Button>
-			</div>
-
-			<ReadLaterList
-				searchQuery={debouncedSearch}
-				selectedTagId={selectedTagId}
-				sortOrder={sortOrder}
-			/>
-		</div>
+		<>
+			{!(needsAll && hasMore) && (
+				<ul>
+					{items.map((item) => (
+						<li key={item._id}>
+							<BookmarkCard
+								actions={<BookmarkActions bookmark={item} />}
+								bookmark={item}
+							/>
+						</li>
+					))}
+				</ul>
+			)}
+			{hasMore && <LoadMore isLoading={isLoadingMore} onLoad={loadNext} />}
+		</>
 	);
+}
+
+function useReadLater(limit: number) {
+	return useQuery(api.bookmarks.listReadLater, { limit });
 }

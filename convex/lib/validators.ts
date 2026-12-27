@@ -34,3 +34,32 @@ export const selectorValidator = v.object({
 		suffix: v.string(),
 	}),
 });
+
+/** Who can see something. */
+export const visibilityValidator = v.union(
+	v.literal("private"),
+	v.literal("friends"),
+	v.literal("public")
+);
+
+/** A run of failed Curius requests. Mirrors `Trouble` in @gloss/curius/health. */
+export const curiusTroubleValidator = v.object({
+	cause: v.union(
+		v.literal("login"),
+		v.literal("unreachable"),
+		v.literal("changed")
+	),
+	since: v.number(),
+	lastAt: v.number(),
+	failures: v.number(),
+});
+
+/** Something on Curius that an import couldn't bring over, and why. */
+export const missingItemValidator = v.object({
+	url: v.string(),
+	reason: v.union(
+		v.literal("address"),
+		v.literal("empty"),
+		v.literal("comment")
+	),
+});

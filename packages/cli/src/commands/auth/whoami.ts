@@ -3,6 +3,7 @@ import chalk from "chalk";
 
 import { getCurrentUser } from "../../lib/api-client.js";
 import { getApiKey } from "../../lib/config.js";
+import { describeError } from "../../lib/options.js";
 
 export const whoamiCommand = buildCommand({
 	async func(this: CommandContext) {
@@ -24,9 +25,7 @@ export const whoamiCommand = buildCommand({
 			this.process.stdout.write(`  ID:    ${chalk.dim(user.id)}\n`);
 		} catch (error) {
 			this.process.stderr.write(
-				chalk.red(
-					`✗ Failed to get user info: ${error instanceof Error ? error.message : "Unknown error"}\n`
-				)
+				chalk.red(`✗ Failed to get user info: ${describeError(error)}\n`)
 			);
 			process.exit(1);
 		}

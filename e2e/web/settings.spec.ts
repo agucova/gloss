@@ -1,148 +1,87 @@
-import { expect, test } from "@playwright/test";
+import { readFile } from "node:fs/promises";
 
-import {
-	test as authTest,
-	expect as authExpect,
-} from "../fixtures/authenticated-web";
-import { SEED_USERS } from "../fixtures/seed-ids";
+import { api } from "../../convex/_generated/api";
+import { createUser } from "../fixtures/backend";
+import { addBookmark, addHighlight, highlightsOn } from "../fixtures/data";
+import { expect, test } from "../fixtures/web";
 
-test.describe("Web app settings (unauthenticated)", () => {
-	test("settings page requires auth and redirects to login", async ({
-		page,
-	}) => {
-		await page.goto("/settings");
+test("settings save as they are changed", async ({ newUser, signIn }) => {
+	const ada = await newUser("Ada");
+	const page = await signIn(ada);
+	await page.goto("/settings");
 
-		// Should redirect to /login since not authenticated
-		await page.waitForURL("**/login", { timeout: 10_000 });
-		await expect(page).toHaveURL(/\/login/);
+	const highlights = page.getByRole("combobox", {
+		name: "Highlights",
+		exact: true,
 	});
+	await expect(highlights).toHaveValue("friends");
+	await highlights.selectOption("private");
+	await expect
+		.poll(async () => {
+			const settings = await ada.client.query(api.users.getSettings, {});
+			return settings?.highlightsVisibility;
+		})
+		.toBe("private");
+
+	await page.reload();
+	await expect(highlights).toHaveValue("private");
 });
 
-authTest.describe("Web app settings (authenticated)", () => {
-	authTest(
-		"settings page loads with preference controls",
-		async ({ authenticatedPage }) => {
-			const page = await authenticatedPage(SEED_USERS.agucova.id);
-			await page.goto("/settings");
-
-			// Wait for the settings to load
-			await page.waitForLoadState("networkidle");
-
-			// Page should show "Settings" heading
-			const heading = page.getByRole("heading", { name: "Settings" });
-			await authExpect(heading).toBeVisible({ timeout: 10_000 });
-
-			// Should show "Privacy" section heading
-			const privacyHeading = page.getByRole("heading", {
-				name: "Privacy",
-			});
-			await authExpect(privacyHeading).toBeVisible();
-
-			// Should show "Display" section heading
-			const displayHeading = page.getByRole("heading", {
-				name: "Display",
-			});
-			await authExpect(displayHeading).toBeVisible();
-
-			// Should show privacy setting labels
-			await authExpect(
-				page.getByText("Profile", { exact: true })
-			).toBeVisible();
-			await authExpect(
-				page.getByText("Who can view your profile page")
-			).toBeVisible();
-
-			await authExpect(
-				page.getByText("Who can see your highlights on pages")
-			).toBeVisible();
-
-			await authExpect(
-				page.getByText("Who can see your saved bookmarks")
-			).toBeVisible();
-
-			// Should show display setting labels
-			await authExpect(
-				page.getByText("Whose highlights appear on pages")
-			).toBeVisible();
-
-			await authExpect(
-				page.getByText("How comment threads appear by default")
-			).toBeVisible();
-
-			// Should show "Save changes" button
-			const saveButton = page.getByRole("button", {
-				name: /save changes/i,
-			});
-			await authExpect(saveButton).toBeVisible();
-
-			// "Back to profile" link should be visible
-			const backLink = page.getByText("Back to profile");
-			await authExpect(backLink).toBeVisible();
-		}
+test("an export contains what the user saved", async ({ newUser, signIn }) => {
+	const ada = await newUser("Ada");
+	await addHighlight(
+		ada,
+		"https://example.com/a",
+		"A line worth keeping",
+		"private"
 	);
+	await addBookmark(ada, { url: "https://example.com/b", title: "A page" });
+	const page = await signIn(ada);
+	await page.goto("/settings");
 
-	authTest(
-		"can update a setting and verify it persists on reload",
-		async ({ authenticatedPage }) => {
-			const page = await authenticatedPage(SEED_USERS.agucova.id);
-			await page.goto("/settings");
-			await page.waitForLoadState("networkidle");
+	const [download] = await Promise.all([
+		page.waitForEvent("download"),
+		page.getByRole("button", { name: /export/i }).click(),
+	]);
+	const contents = await readFile(await download.path(), "utf-8");
+	expect(() => JSON.parse(contents)).not.toThrow();
+	expect(contents).toContain("A line worth keeping");
+	expect(contents).toContain("https://example.com/b");
+});
 
-			// Wait for settings to load (heading should be visible)
-			await authExpect(
-				page.getByRole("heading", { name: "Settings" })
-			).toBeVisible({ timeout: 10_000 });
+test("deleting an account removes it and signs the user out", async ({
+	newUser,
+	signIn,
+	page: visitorPage,
+}) => {
+	const ada = await createUser("Ada");
+	const ben = await newUser("Ben");
+	const url = `https://example.com/${ada.username}`;
+	await addHighlight(ada, url, "Soon to be gone", "public");
+	const page = await signIn(ada);
+	await page.goto("/settings");
+	await page.getByRole("button", { name: "Delete account" }).click();
 
-			// Find the "Show highlights from" select (highlightDisplayFilter)
-			const highlightFilterSelect = page.locator("#highlightDisplayFilter");
-			await authExpect(highlightFilterSelect).toBeVisible({
-				timeout: 5_000,
+	const dialog = page.getByRole("alertdialog");
+	const confirm = dialog.getByRole("button", { name: /delete/i });
+	await expect(confirm).toBeDisabled();
+	await dialog.getByRole("textbox").fill(ada.username);
+	await confirm.click();
+	await expect(
+		page.getByRole("heading", { level: 1, name: /closely/i })
+	).toBeVisible();
+
+	await visitorPage.goto(`/u/${ada.username}`);
+	await expect(
+		visitorPage.getByRole("heading", { name: /isn't available/ })
+	).toBeVisible();
+	// Deletion of the user's content may continue in the background.
+	await expect
+		.poll(async () => {
+			await ben.client.mutation(api.users.updateSettings, {
+				highlightDisplayFilter: "anyone",
 			});
-
-			// Get the current value
-			const currentValue = await highlightFilterSelect.inputValue();
-
-			// Change to a different value
-			const newValue = currentValue === "friends" ? "me" : "friends";
-			await highlightFilterSelect.selectOption(newValue);
-
-			// The form should now indicate unsaved changes
-			await authExpect(page.getByText("You have unsaved changes")).toBeVisible({
-				timeout: 5_000,
-			});
-
-			// Click "Save changes"
-			const saveButton = page.getByRole("button", {
-				name: /save changes/i,
-			});
-			await saveButton.click();
-
-			// Wait for save to complete -- a toast notification should appear
-			await authExpect(page.getByText("Settings saved")).toBeVisible({
-				timeout: 10_000,
-			});
-
-			// Reload the page to verify persistence
-			await page.reload();
-			await page.waitForLoadState("networkidle");
-
-			// Wait for settings to load again
-			await authExpect(
-				page.getByRole("heading", { name: "Settings" })
-			).toBeVisible({ timeout: 10_000 });
-
-			// The select should retain the new value
-			const reloadedSelect = page.locator("#highlightDisplayFilter");
-			await authExpect(reloadedSelect).toHaveValue(newValue, {
-				timeout: 5_000,
-			});
-
-			// Clean up: reset to the original value
-			await reloadedSelect.selectOption(currentValue);
-			await page.getByRole("button", { name: /save changes/i }).click();
-			await authExpect(page.getByText("Settings saved")).toBeVisible({
-				timeout: 10_000,
-			});
-		}
-	);
+			return (await highlightsOn(ben, url)).length;
+		})
+		.toBe(0);
 });

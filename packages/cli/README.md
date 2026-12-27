@@ -16,6 +16,9 @@ Then authenticate via the browser (opens a consent screen on gloss.space):
 gloss auth login
 ```
 
+The approval is sent back to the computer running the command. With
+`--no-browser`, it prints the address for you to open there yourself.
+
 Or paste an existing API key directly:
 
 ```bash
@@ -33,8 +36,12 @@ search and list. Create/update/delete still requires a web session.
 gloss search "machine learning"
 gloss search "react hooks" --type highlight --format json
 gloss search "arxiv papers" --domain arxiv.org --after 2024-01-01
-gloss search "reading list" --tag to-read --sortBy created
+gloss search "reading list" --tag to-read --sort-by created
 ```
+
+Search covers your own library, plus highlights and comments that are public or
+that friends share with you.
+`--tag` matches bookmarks only, since nothing else carries tags.
 
 ### List
 
@@ -70,28 +77,26 @@ capabilities to any MCP-compatible client.
 	"mcpServers": {
 		"gloss": {
 			"command": "npx",
-			"args": ["-y", "@gloss-space/cli", "mcp"],
+			"args": ["-y", "-p", "@gloss-space/cli", "gloss", "mcp"],
 			"env": { "GLOSS_API_KEY": "gloss_sk_..." }
 		}
 	}
 }
 ```
 
-Or run the server directly:
-
-```bash
-gloss-mcp
-```
+With the package installed globally, `gloss mcp` and `gloss-mcp` both start the
+server, which then uses the key saved by `gloss auth login` unless
+`GLOSS_API_KEY` is set.
 
 Tools exposed: `search`, `list_highlights`, `list_bookmarks`, `list_tags`.
 
 ## Environment
 
 - `GLOSS_API_KEY` — overrides the config-file key
-- `GLOSS_API_URL` — overrides the default API endpoint
+- `GLOSS_API_URL` — overrides the API endpoint, which defaults to production
 - `XDG_CONFIG_HOME` — controls where `gloss/config.json` is stored (defaults
   to `~/.config`)
 
 ## License
 
-MIT. See `LICENSE`.
+AGPL-3.0-only. See `LICENSE`.
