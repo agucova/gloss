@@ -3,7 +3,8 @@
 	"compilerOptions": {
 		"allowImportingTsExtensions": true,
 		"jsx": "preserve",
-		"jsxImportSource": "solid-js"
+		"jsxImportSource": "solid-js",
+		"types": ["bun", "chrome"]
 	},
 	"exclude": [".output", "node_modules"]
 }

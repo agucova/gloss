@@ -1,15 +1,19 @@
 import type { Id } from "@convex/_generated/dataModel";
 
-import { api } from "@convex/_generated/api";
-import { useMutation } from "convex/react";
+import { Link } from "@tanstack/react-router";
 import { Globe } from "lucide-react";
+import { useMemo } from "react";
 import Markdown from "react-markdown";
-import { toast } from "sonner";
 
-import { Button } from "@/components/ui/button";
+import { TITLE } from "@/components/page";
+import {
+	type Relationship,
+	RelationshipActions,
+} from "@/components/profile/relationship-actions";
+import { Avatar } from "@/components/ui/avatar";
+import { Button, buttonVariants } from "@/components/ui/button";
 
 const WWW_REGEX = /^www\./;
-const WHITESPACE_RE = /\s+/;
 
 function Github({ className }: { className?: string }) {
 	return (
@@ -41,91 +45,15 @@ function Twitter({ className }: { className?: string }) {
 	);
 }
 
-const AVATAR_COLORS = [
-	{
-		bg: "bg-amber-100 dark:bg-amber-900/40",
-		text: "text-amber-700 dark:text-amber-300",
-	},
-	{
-		bg: "bg-rose-100 dark:bg-rose-900/40",
-		text: "text-rose-700 dark:text-rose-300",
-	},
-	{
-		bg: "bg-sky-100 dark:bg-sky-900/40",
-		text: "text-sky-700 dark:text-sky-300",
-	},
-	{
-		bg: "bg-emerald-100 dark:bg-emerald-900/40",
-		text: "text-emerald-700 dark:text-emerald-300",
-	},
-	{
-		bg: "bg-violet-100 dark:bg-violet-900/40",
-		text: "text-violet-700 dark:text-violet-300",
-	},
-	{
-		bg: "bg-orange-100 dark:bg-orange-900/40",
-		text: "text-orange-700 dark:text-orange-300",
-	},
-	{
-		bg: "bg-teal-100 dark:bg-teal-900/40",
-		text: "text-teal-700 dark:text-teal-300",
-	},
-	{
-		bg: "bg-pink-100 dark:bg-pink-900/40",
-		text: "text-pink-700 dark:text-pink-300",
-	},
-];
-
-function getAvatarColor(name: string) {
-	let hash = 0;
-	for (let i = 0; i < name.length; i++) {
-		// biome-ignore lint/suspicious/noBitwiseOperators: intentional hash computation
-		hash = name.charCodeAt(i) + ((hash << 5) - hash);
-	}
-	// Modular arithmetic guarantees a valid index into the non-empty array
-	return AVATAR_COLORS[
-		Math.abs(hash) % AVATAR_COLORS.length
-	] as (typeof AVATAR_COLORS)[number];
-}
-
-function getInitials(name: string) {
-	const parts = name.trim().split(WHITESPACE_RE);
-	const first = parts[0];
-	if (parts.length >= 2 && first) {
-		const last = parts.at(-1) ?? first;
-		return ((first[0] ?? "") + (last[0] ?? "")).toUpperCase();
-	}
-	return name.slice(0, 2).toUpperCase();
-}
-
-interface GeneratedAvatarProps {
-	name: string;
-	size?: "sm" | "md" | "lg";
-	className?: string;
-}
-
-export function GeneratedAvatar({
-	name,
-	size = "md",
-	className = "",
-}: GeneratedAvatarProps) {
-	const colors = getAvatarColor(name);
-	const initials = getInitials(name);
-
-	const sizeClasses = {
-		sm: "h-8 w-8 text-xs",
-		md: "h-10 w-10 text-sm",
-		lg: "mx-auto h-20 w-20 text-3xl font-semibold lg:mx-0",
-	};
-
+function BioLink({ href, children }: React.ComponentProps<"a">) {
 	return (
-		<div
-			className={`flex items-center justify-center rounded-full font-medium ${colors.bg} ${colors.text} ${sizeClasses[size]} ${className}`}
-		>
-			{initials}
-		</div>
+		<a href={href} rel="noopener noreferrer nofollow" target="_blank">
+			{children}
+		</a>
 	);
 }
+
+const MARKDOWN_COMPONENTS = { a: BioLink };
 
 interface ProfileHeaderProps {
 	profile: {
@@ -141,140 +69,141 @@ interface ProfileHeaderProps {
 		bookmarkCount: number;
 		friendCount: number;
 		isOwnProfile: boolean;
-		isFriend: boolean;
+		relationship: Relationship;
+		friendshipId: Id<"friendships"> | null;
+		canViewBookmarks: boolean;
 	};
-	isOwnProfile: boolean;
+	isSignedIn: boolean;
+	onEdit: () => void;
 }
 
-export function ProfileHeader({ profile, isOwnProfile }: ProfileHeaderProps) {
-	const sendFriendRequestMutation = useMutation(api.friendships.sendRequest);
-	const unfriendMutation = useMutation(api.friendships.removeFriend);
-
-	const sendFriendRequest = {
-		isPending: false,
-		mutate: async () => {
-			try {
-				await sendFriendRequestMutation({ addresseeId: profile._id });
-				toast.success("Friend request sent");
-			} catch (err) {
-				toast.error(
-					err instanceof Error ? err.message : "Failed to send request"
-				);
+export function ProfileHeader({
+	profile,
+	isSignedIn,
+	onEdit,
+}: ProfileHeaderProps) {
+	// Rows written before the server validated `website` may hold anything, so
+	// derive the href and its label from one parse and render nothing unless
+	// the value is a usable http(s) URL. A scheme and a hostname are
+	// independent — `javascript://gloss.space/...` has hostname "gloss.space" —
+	// so labelling by hostname without checking the scheme would put a
+	// trustworthy name on an executable link.
+	const websiteLink = useMemo(() => {
+		if (!profile.website) return null;
+		try {
+			const parsed = new URL(profile.website);
+			if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+				return null;
 			}
-		},
-	};
+			return {
+				href: parsed.href,
+				label: parsed.hostname.replace(WWW_REGEX, ""),
+			};
+		} catch {
+			return null;
+		}
+	}, [profile.website]);
 
-	const unfriend = {
-		isPending: false,
-		mutate: async () => {
-			try {
-				await unfriendMutation({ targetUserId: profile._id });
-				toast.success("Friend removed");
-			} catch (err) {
-				toast.error(
-					err instanceof Error ? err.message : "Failed to remove friend"
-				);
-			}
-		},
-	};
+	const counts: [number, string, string][] = [
+		[profile.highlightCount, "highlight", "highlights"],
+		[profile.friendCount, "friend", "friends"],
+	];
+	if (profile.canViewBookmarks) {
+		counts.splice(1, 0, [profile.bookmarkCount, "saved page", "saved pages"]);
+	}
 
-	// Emit event to open edit modal
-	const openEditModal = () => {
-		window.dispatchEvent(new CustomEvent("open-profile-edit-modal"));
-	};
+	const shownCounts = counts
+		.filter(([value]) => value > 0)
+		.map(([value, one, many]) => countOf(value, one, many))
+		.join(", ");
 
 	return (
-		<div className="space-y-6">
-			{/* Avatar and name */}
-			<div className="text-center lg:text-left">
-				{profile.image ? (
-					<img
-						alt={profile.name}
-						className="mx-auto h-20 w-20 rounded-full object-cover lg:mx-0"
-						height={80}
-						src={profile.image}
-						width={80}
-					/>
-				) : (
-					<GeneratedAvatar name={profile.name} size="lg" />
-				)}
-
-				<h1 className="mt-4 text-xl font-semibold text-foreground">
-					{profile.name}
-				</h1>
-
-				{profile.username && (
-					<p className="text-sm text-muted-foreground">@{profile.username}</p>
-				)}
+		<header>
+			<div className="flex flex-wrap items-center gap-x-6 gap-y-5">
+				<Avatar
+					image={profile.image}
+					name={profile.name}
+					personId={profile.isOwnProfile ? "you" : profile._id}
+					size="lg"
+				/>
+				<div className="min-w-0 flex-1 basis-52">
+					<h1 className={TITLE}>{profile.name}</h1>
+					{profile.username && (
+						<p className="mt-0.5 truncate text-body text-soft">
+							@{profile.username}
+						</p>
+					)}
+				</div>
+				<div className="shrink-0">
+					{profile.isOwnProfile ? (
+						<Button onClick={onEdit} size="lg" variant="outline">
+							Edit profile
+						</Button>
+					) : isSignedIn ? (
+						<RelationshipActions
+							friendshipId={profile.friendshipId}
+							isMain
+							name={profile.name}
+							relationship={profile.relationship}
+							userId={profile._id}
+						/>
+					) : (
+						<Link
+							className={buttonVariants({ size: "lg" })}
+							search={{ returnTo: `/u/${profile.username}` }}
+							to="/login"
+						>
+							Sign in to add friend
+						</Link>
+					)}
+				</div>
 			</div>
 
-			{/* Action button */}
-			<div>
-				{isOwnProfile ? (
-					<Button className="w-full" onClick={openEditModal} variant="outline">
-						Edit Profile
-					</Button>
-				) : (
-					<FriendshipButton
-						isFriend={profile.isFriend}
-						isLoading={sendFriendRequest.isPending || unfriend.isPending}
-						onAddFriend={() => sendFriendRequest.mutate()}
-						onUnfriend={() => unfriend.mutate()}
-					/>
-				)}
-			</div>
+			{profile.relationship === "incoming" && (
+				<p className="mt-4 text-body">Wants to be friends with you.</p>
+			)}
 
-			{/* Bio */}
 			{profile.bio && (
-				<div className="max-w-none text-sm leading-relaxed text-muted-foreground [&_a]:text-foreground [&_a]:underline [&_a]:underline-offset-2 [&_p]:m-0 [&_p+p]:mt-2 [&_strong]:text-foreground">
+				<div className="mt-5 max-w-[60ch] text-body wrap-anywhere [&_a]:text-act [&_a]:underline [&_a]:underline-offset-[3px] [&_p+p]:mt-2">
 					<Markdown
 						allowedElements={["p", "strong", "em", "a", "br"]}
-						components={{
-							a: ({ href, children }) => (
-								<a href={href} rel="noopener noreferrer" target="_blank">
-									{children}
-								</a>
-							),
-						}}
+						components={MARKDOWN_COMPONENTS}
 					>
 						{profile.bio}
 					</Markdown>
 				</div>
 			)}
 
-			{/* Social links */}
-			<div className="space-y-2">
-				{profile.website && (
+			<div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2 text-meta text-soft empty:hidden">
+				{shownCounts && <span>{shownCounts}</span>}
+				{websiteLink && (
 					<SocialLink
-						href={profile.website}
-						icon={<Globe className="h-4 w-4" />}
-						label={new URL(profile.website).hostname.replace(WWW_REGEX, "")}
+						href={websiteLink.href}
+						icon={<Globe aria-hidden="true" className="size-3.5" />}
+						label={websiteLink.label}
 					/>
 				)}
 				{profile.twitterHandle && (
 					<SocialLink
 						href={`https://x.com/${profile.twitterHandle}`}
-						icon={<Twitter className="h-4 w-4" />}
+						icon={<Twitter className="size-3.5" />}
 						label={`@${profile.twitterHandle}`}
 					/>
 				)}
 				{profile.githubHandle && (
 					<SocialLink
 						href={`https://github.com/${profile.githubHandle}`}
-						icon={<Github className="h-4 w-4" />}
+						icon={<Github className="size-3.5" />}
 						label={profile.githubHandle}
 					/>
 				)}
 			</div>
-
-			{/* Stats */}
-			<div className="flex justify-center gap-6 border-t border-border pt-4 text-center lg:justify-start">
-				<Stat label="highlights" value={profile.highlightCount} />
-				<Stat label="bookmarks" value={profile.bookmarkCount} />
-				<Stat label="friends" value={profile.friendCount} />
-			</div>
-		</div>
+		</header>
 	);
+}
+
+function countOf(value: number, one: string, many: string): string {
+	return `${value.toLocaleString()} ${value === 1 ? one : many}`;
 }
 
 interface SocialLinkProps {
@@ -286,59 +215,13 @@ interface SocialLinkProps {
 function SocialLink({ href, icon, label }: SocialLinkProps) {
 	return (
 		<a
-			className="flex items-center gap-2 text-sm text-muted-foreground transition-colors hover:text-foreground"
+			className="inline-flex min-h-6 max-w-full items-center gap-1.5 underline-offset-[3px] hover:text-ink hover:underline"
 			href={href}
 			rel="noopener noreferrer"
 			target="_blank"
 		>
 			{icon}
-			<span>{label}</span>
+			<span className="truncate">{label}</span>
 		</a>
-	);
-}
-
-interface StatProps {
-	value: number;
-	label: string;
-}
-
-function Stat({ value, label }: StatProps) {
-	return (
-		<div>
-			<p className="font-semibold text-foreground">{value}</p>
-			<p className="text-xs text-muted-foreground">{label}</p>
-		</div>
-	);
-}
-
-interface FriendshipButtonProps {
-	isFriend: boolean;
-	isLoading: boolean;
-	onAddFriend: () => void;
-	onUnfriend: () => void;
-}
-
-function FriendshipButton({
-	isFriend,
-	isLoading,
-	onAddFriend,
-	onUnfriend,
-}: FriendshipButtonProps) {
-	if (isFriend) {
-		return (
-			<Button
-				className="w-full"
-				disabled={isLoading}
-				onClick={onUnfriend}
-				variant="outline"
-			>
-				{isLoading ? "Removing..." : "Friends"}
-			</Button>
-		);
-	}
-	return (
-		<Button className="w-full" disabled={isLoading} onClick={onAddFriend}>
-			{isLoading ? "Sending..." : "Add Friend"}
-		</Button>
 	);
 }

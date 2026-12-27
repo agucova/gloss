@@ -1,70 +1,91 @@
-import type { FunctionReturnType } from "convex/server";
+import type { PageGroup } from "./utils/group-by-page";
+import type { CuriusStatus } from "./utils/notice";
 
-import type { api } from "../../../convex/_generated/api";
-
-export type FeedHighlight = FunctionReturnType<
-	typeof api.feed.feedHighlights
->["page"][number];
-export type FeedBookmark = FunctionReturnType<
-	typeof api.feed.feedBookmarks
->["page"][number];
-export type MyBookmark = FunctionReturnType<
-	typeof api.bookmarks.list
->["page"][number];
-export type FeedHighlightsPage = FunctionReturnType<
-	typeof api.feed.feedHighlights
->;
-export type FeedBookmarksPage = FunctionReturnType<
-	typeof api.feed.feedBookmarks
->;
-export type MyBookmarksPage = FunctionReturnType<typeof api.bookmarks.list>;
-export type SearchResults = FunctionReturnType<typeof api.search.search>;
-
-/**
- * Bridged items come from Curius via `api.curius.getFriendFeed`. Structurally
- * compatible with `FeedHighlight` / `FeedBookmark` for rendering — the only
- * differences at the type level are that synthetic `_id`s are plain strings
- * (not `Id<"highlights">`) and `source === "curius"` marks the origin.
- */
-export interface CuriusBridgeHighlight {
+export interface Person {
 	_id: string;
-	_creationTime: number;
-	url: string;
-	text: string;
-	user: {
-		_id: string;
-		name: string;
-		image?: string;
-		username?: string;
-	};
-	source: "curius";
-	externalId: string;
+	name: string;
+	image?: string;
+	username?: string;
 }
 
-export interface CuriusBridgeBookmark {
+/** What someone wrote beside a passage they marked. */
+export interface FirstComment {
+	content: string;
+	author: Person;
+}
+
+/** One thing a friend did, on Gloss or still on Curius. */
+export interface StreamItem {
 	_id: string;
-	_creationTime: number;
+	savedAt: number;
+	kind: "highlight" | "bookmark";
+	url: string;
+	text?: string;
+	title?: string;
+	comment?: FirstComment;
+	commentCount?: number;
+	/** Id in Curius, for items that came from there. */
+	externalId?: string;
+	user: Person | null;
+}
+
+export interface SavedPage {
+	_id: string;
 	url: string;
 	title?: string;
-	user: {
-		_id: string;
-		name: string;
-		image?: string;
-		username?: string;
-	};
-	source: "curius";
-	externalId: string;
+	/** Friends who marked or saved it too, if that was looked up. */
+	friends?: Person[];
 }
 
-/**
- * Unions consumed by the dashboard's section components after merging.
- * Native items may carry an `externalId` (from Curius imports) which is how
- * we dedup against bridged copies of the same source highlight.
- */
-export type MergedFeedHighlight =
-	| (FeedHighlight & { source?: "gloss" })
-	| CuriusBridgeHighlight;
+export interface OwnHighlight {
+	_id: string;
+	url: string;
+	title?: string;
+	text: string;
+}
 
-export type MergedFeedBookmark =
-	| (FeedBookmark & { source?: "gloss" })
-	| CuriusBridgeBookmark;
+/** A comment meant for the reader. */
+export interface Note {
+	id: string;
+	kind: "reply" | "mention" | "comment";
+	content: string;
+	savedAt: number;
+	author: Person;
+	/** The passage it is about. */
+	passage: string;
+	url: string;
+	title?: string;
+}
+
+export interface FriendRequest {
+	id: string;
+	from: Person;
+	/** Names of friends the two have in common. */
+	mutualFriends: string[];
+}
+
+export interface HomeData {
+	me: Person;
+	/** What friends marked, a page at a time, most recent first. */
+	pages: PageGroup[];
+	hasFriends: boolean;
+	notes: Note[];
+	requests: FriendRequest[];
+	readLater: SavedPage[];
+	readLaterTotal: number;
+	highlights: OwnHighlight[];
+	curius: CuriusStatus;
+}
+
+export interface HomeSnapshot extends HomeData {
+	/** Account the content belongs to, so it is never shown to another one. */
+	userId: string;
+}
+
+/** What differs between the web app and the extension's new tab page. */
+export interface HomeHost {
+	/** Origin for links into the web app; `""` inside the web app itself. */
+	webUrl: string;
+	/** Where pages open: the new tab becomes the page, the web app stays. */
+	pageTarget: "_self" | "_blank";
+}

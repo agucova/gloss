@@ -1,8 +1,9 @@
-import { buildCommand, type CommandContext, numberParser } from "@stricli/core";
+import { buildCommand, type CommandContext } from "@stricli/core";
 import chalk from "chalk";
 
-import { listHighlights } from "../lib/api-client.js";
+import { collectPages, listHighlights } from "../lib/api-client.js";
 import { loadConfig } from "../lib/config.js";
+import { describeError, parseLimit } from "../lib/options.js";
 import {
 	formatHighlightsCSV,
 	formatHighlightsMarkdown,
@@ -22,9 +23,9 @@ export const highlightsListCommand = buildCommand({
 			const config = loadConfig();
 			const format = flags.format || config.defaultFormat;
 
-			const response = await listHighlights({ limit: flags.limit });
+			const response = await collectPages(listHighlights, flags.limit);
 
-			if (response.items.length === 0) {
+			if (response.items.length === 0 && format !== "json") {
 				this.process.stdout.write(chalk.yellow("No highlights found.\n"));
 				return;
 			}
@@ -54,9 +55,7 @@ export const highlightsListCommand = buildCommand({
 			this.process.stdout.write(`${output}\n`);
 		} catch (error) {
 			this.process.stderr.write(
-				chalk.red(
-					`✗ Failed to list highlights: ${error instanceof Error ? error.message : "Unknown error"}\n`
-				)
+				chalk.red(`✗ Failed to list highlights: ${describeError(error)}\n`)
 			);
 			process.exit(1);
 		}
@@ -65,7 +64,7 @@ export const highlightsListCommand = buildCommand({
 		flags: {
 			limit: {
 				kind: "parsed",
-				parse: numberParser,
+				parse: parseLimit,
 				brief: "Maximum results (default: 20)",
 				optional: true,
 			},
@@ -84,7 +83,7 @@ export const highlightsListCommand = buildCommand({
 	docs: {
 		brief: "List your highlights",
 		fullDescription:
-			"Lists your highlights in chronological order. Use --format to change output format.",
+			"Lists your highlights newest first. Use --format to change output format.",
 		customUsage: ["", "--limit 50 --format json"],
 	},
 });

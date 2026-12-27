@@ -11,8 +11,16 @@ export interface GlossConfig {
 	defaultFormat: "json" | "table" | "csv" | "markdown";
 }
 
+/**
+ * Production Convex site URL. This is the default a published CLI ships
+ * with, because someone who installs `gloss` from npm has no .env and no
+ * reason to know a deployment slug. Point somewhere else for development
+ * with `GLOSS_API_URL`, or set `apiUrl` in the config file.
+ */
+const PRODUCTION_API_URL = "https://enchanted-moose-823.convex.site";
+
 const DEFAULT_CONFIG: GlossConfig = {
-	apiUrl: "https://glorious-toad-644.convex.site",
+	apiUrl: PRODUCTION_API_URL,
 	defaultFormat: "table",
 };
 
@@ -60,6 +68,21 @@ export function loadConfig(): GlossConfig {
 		};
 	} catch {
 		return { ...DEFAULT_CONFIG };
+	}
+}
+
+/**
+ * Explain an unreadable config file. `loadConfig` falls back to defaults so
+ * that `gloss auth login` can still replace the file.
+ */
+export function getConfigError(): string | undefined {
+	const configPath = getConfigPath();
+	if (!fs.existsSync(configPath)) return undefined;
+	try {
+		JSON.parse(fs.readFileSync(configPath, "utf-8"));
+		return undefined;
+	} catch {
+		return `${configPath} is not valid JSON. Fix it, or run 'gloss auth login' to replace it.`;
 	}
 }
 

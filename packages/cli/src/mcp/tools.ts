@@ -6,11 +6,18 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 
 import {
+	collectPages,
 	listBookmarks,
 	listHighlights,
 	listTags,
 	search,
 } from "../lib/api-client.js";
+import {
+	describeError,
+	parseDate,
+	parseTypes,
+	resolveTagFilter,
+} from "../lib/options.js";
 
 interface SearchArgs {
 	query: string;
@@ -40,7 +47,10 @@ const tools = [
 					description:
 						"Comma-separated entity types to filter: highlight, bookmark, comment",
 				},
-				tag: { type: "string", description: "Filter by tag name" },
+				tag: {
+					type: "string",
+					description: "Only bookmarks with this tag name",
+				},
 				domain: {
 					type: "string",
 					description: "Filter by domain (e.g., arxiv.org)",
@@ -63,7 +73,7 @@ const tools = [
 	},
 	{
 		name: "list_highlights",
-		description: "List your highlights in chronological order",
+		description: "List your highlights newest first",
 		inputSchema: {
 			type: "object" as const,
 			properties: {
@@ -76,7 +86,7 @@ const tools = [
 	},
 	{
 		name: "list_bookmarks",
-		description: "List your bookmarks in chronological order",
+		description: "List your bookmarks newest first",
 		inputSchema: {
 			type: "object" as const,
 			properties: {
@@ -95,7 +105,7 @@ const tools = [
 			properties: {
 				limit: {
 					type: "number",
-					description: "Maximum number of results (default: 50)",
+					description: "Maximum number of results (default: all)",
 				},
 			},
 		},
@@ -104,14 +114,16 @@ const tools = [
 
 async function handleSearch(args: SearchArgs) {
 	const { query, types, tag, domain, after, before, limit } = args;
-	const typeList = types?.split(",").map((t) => t.trim());
+	if (!query?.trim()) throw new Error("`query` is required.");
+	const typeList = types ? parseTypes(types) : undefined;
+	const tagFilter = tag ? await resolveTagFilter(tag, typeList) : undefined;
 	const response = await search({
 		query,
-		types: typeList,
-		tagName: tag,
+		types: tagFilter?.types ?? typeList,
+		tagId: tagFilter?.tagId,
 		domain,
-		after,
-		before,
+		after: after && parseDate(after),
+		before: before && parseDate(before),
 		limit: limit ?? 20,
 	});
 	return {
@@ -122,7 +134,7 @@ async function handleSearch(args: SearchArgs) {
 }
 
 async function handleListHighlights(args: LimitArgs) {
-	const response = await listHighlights({ limit: args.limit });
+	const response = await collectPages(listHighlights, args.limit);
 	return {
 		content: [
 			{ type: "text" as const, text: JSON.stringify(response, null, 2) },
@@ -131,7 +143,7 @@ async function handleListHighlights(args: LimitArgs) {
 }
 
 async function handleListBookmarks(args: LimitArgs) {
-	const response = await listBookmarks({ limit: args.limit });
+	const response = await collectPages(listBookmarks, args.limit);
 	return {
 		content: [
 			{ type: "text" as const, text: JSON.stringify(response, null, 2) },
@@ -159,7 +171,7 @@ export function registerTools(server: Server): void {
 
 	// Handle tool calls
 	server.setRequestHandler(CallToolRequestSchema, async (request) => {
-		const { name, arguments: args } = request.params;
+		const { name, arguments: args = {} } = request.params;
 
 		try {
 			switch (name) {
@@ -182,7 +194,7 @@ export function registerTools(server: Server): void {
 				content: [
 					{
 						type: "text" as const,
-						text: `Error: ${error instanceof Error ? error.message : "Unknown error"}`,
+						text: `Error: ${describeError(error)}`,
 					},
 				],
 				isError: true,

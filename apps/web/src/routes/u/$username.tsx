@@ -1,76 +1,90 @@
 import { api } from "@convex/_generated/api";
-import { createFileRoute, redirect } from "@tanstack/react-router";
-import { useQuery } from "convex/react";
+import { createFileRoute, Link } from "@tanstack/react-router";
+import { useConvexAuth, useQuery } from "convex/react";
+import { useState } from "react";
 
-import Loader from "@/components/loader";
+import {
+	LEAD,
+	LoadingRows,
+	OfflineNotice,
+	Page,
+	TEXT_LINK,
+	TITLE,
+} from "@/components/page";
 import { ProfileEditModal } from "@/components/profile/profile-edit-modal";
-import { ProfileFriendsActivity } from "@/components/profile/profile-friends-activity";
 import { ProfileHeader } from "@/components/profile/profile-header";
 import { ProfileTabs } from "@/components/profile/profile-tabs";
-import { authClient } from "@/lib/auth-client";
 
 export const Route = createFileRoute("/u/$username")({
 	component: ProfilePage,
-	beforeLoad: async () => {
-		const session = await authClient.getSession();
-		if (!session.data) {
-			redirect({
-				to: "/login",
-				throw: true,
-			});
-		}
-		return { session: session.data };
-	},
+	head: ({ params }) => ({
+		meta: [{ title: `@${params.username} · Gloss` }],
+	}),
 });
 
 function ProfilePage() {
 	const { username } = Route.useParams();
-	const profile = useQuery(api.users.getByUsername, { username });
+	const { isLoading, isAuthenticated } = useConvexAuth();
+	// Asking before the session resolves would answer as a signed-out visitor
+	// and briefly call a friend's profile unavailable.
+	const profile = useQuery(
+		api.users.getByUsername,
+		isLoading ? "skip" : { username }
+	);
+	const [editing, setEditing] = useState(false);
 
 	if (profile === undefined) {
 		return (
-			<div className="flex min-h-[calc(100vh-4rem)] items-center justify-center">
-				<Loader />
-			</div>
+			<Page>
+				<OfflineNotice />
+				<LoadingRows />
+			</Page>
 		);
 	}
 
 	if (!profile) {
 		return (
-			<div className="flex min-h-[calc(100vh-4rem)] flex-col items-center justify-center px-6">
-				<h1 className="mb-2 text-lg font-medium text-foreground">
-					User not found
-				</h1>
-				<p className="text-sm text-muted-foreground">
-					The user @{username} doesn't exist.
+			<Page>
+				<h1 className={TITLE}>@{username} isn't available</h1>
+				{/* Private and missing look alike on purpose, so a private account
+				    can't be confirmed by visiting its address. */}
+				<p className={`mt-3 max-w-[46ch] ${LEAD}`}>
+					There may be no one with this username, or their profile may be
+					private.
 				</p>
-			</div>
+				{isAuthenticated ? (
+					<Link className={`mt-6 inline-block ${TEXT_LINK}`} to="/friends">
+						Find people
+					</Link>
+				) : (
+					<Link
+						className={`mt-6 inline-block ${TEXT_LINK}`}
+						search={{ returnTo: `/u/${username}` }}
+						to="/login"
+					>
+						Sign in to Gloss
+					</Link>
+				)}
+			</Page>
 		);
 	}
 
-	const isOwnProfile = profile.isOwnProfile;
-
 	return (
-		<div className="mx-auto w-full max-w-7xl px-6 py-8">
-			<div className="grid grid-cols-1 gap-8 lg:grid-cols-[240px_1fr_280px]">
-				<aside className="lg:sticky lg:top-8 lg:h-fit">
-					<ProfileHeader isOwnProfile={isOwnProfile} profile={profile} />
-				</aside>
-
-				<main className="min-w-0">
-					<ProfileTabs isOwnProfile={isOwnProfile} profile={profile} />
-				</main>
-
-				<aside className="hidden lg:sticky lg:top-8 lg:block lg:h-fit">
-					<ProfileFriendsActivity
-						isOwnProfile={isOwnProfile}
-						userId={profile._id}
-						userName={profile.name}
-					/>
-				</aside>
-			</div>
-
-			{isOwnProfile && <ProfileEditModal profile={profile} />}
-		</div>
+		<Page>
+			<OfflineNotice />
+			<ProfileHeader
+				isSignedIn={isAuthenticated}
+				onEdit={() => setEditing(true)}
+				profile={profile}
+			/>
+			<ProfileTabs
+				isSignedIn={isAuthenticated}
+				key={profile._id}
+				profile={profile}
+			/>
+			{profile.isOwnProfile && editing && (
+				<ProfileEditModal onClose={() => setEditing(false)} profile={profile} />
+			)}
+		</Page>
 	);
 }

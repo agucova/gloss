@@ -1,49 +1,91 @@
-# Backlog
+# Launch inventory
 
-## P1 — Blockers for trying the app
+Audited 2026-12-27 by running every surface on the upgraded stack. Replaces the
+2026-08-22 audit, whose P0/P1 items are fixed.
 
-### Convex backend has no env vars set
+## Findings
 
-`bunx convex env list` against the dev deployment (`glorious-toad-644`) returns empty. Hitting `/.well-known/openid-configuration` returns `BetterAuthError: You are using the default secret.` Nothing will authenticate until these are set:
+**Social core**
 
-```bash
-bunx convex env set BETTER_AUTH_SECRET "$(openssl rand -base64 32)"
-bunx convex env set SITE_URL http://localhost:3001
-```
+- No UI calls `friendships.accept`, `reject`, `listPending` or `listSent`, so a
+  friend request can never be accepted. There is also no way to find people.
+- Profiles count bookmarks a viewer has no tab to open.
 
-Plus OAuth/Resend creds if needed (see README). Same vars need to be set on prod.
+**Reliability**
 
-### Database is empty
+- The web and extension e2e suites import `@gloss/db`, removed in the Convex
+  migration, so neither has run since. CI has never run at all.
+- Highlights are `<mark>` wrappers inserted into the host page's DOM, which
+  hydration and re-renders destroy.
+- Resend reports failures as a returned `error`, which the magic-link sender
+  ignores: a failed email looks sent.
 
-All Convex tables exist but contain zero rows. Run `bun run convex:seed` before trying the UI.
+**Homepage (new tab + web dashboard)**
 
-## P2 — Known gaps
+- "Read later" lists every bookmark rather than those tagged `to-read`.
+- "+N more" is a relative link, dead inside the extension.
+- Your own highlights never appear, search says "bookmarks" but covers more,
+  and comment hits are dropped.
+- Store builds omit the new tab page, so the popup needs a route to it.
 
-### CLI package untested end-to-end
+**Web app**
 
-`packages/cli/` is fully implemented (commands, MCP server, OAuth/PKCE flow against `convex/http.ts`) but has never been run. Needs: `bun run --cwd packages/cli build`, verify both bin entries (`gloss`, `gloss-mcp`), walk the `gloss auth login` → browser-callback → API-key → `gloss search` path against a seeded deployment, test MCP startup under a real client. Likely will surface bundling or dependency issues first.
+- Mobile layout overflows horizontally from the header down.
+- The passkey prompt covers content on every page.
+- The landing demo is a visible placeholder; "Get the extension" ends at a
+  closed-beta mailto.
+- No account deletion or data export, though the Terms refer to both.
 
-### `apps/web/src/components/bookshelf/` directory name is stale
+**Backend**
 
-The `/bookshelf` route was renamed to `/library` but the component folder that backs it is still called `bookshelf/` (`bookshelf-results.tsx`, `bookshelf-page.tsx`, `index.ts`). Route navigation is already correct; this is purely cosmetic naming drift.
+- `setUsername` validates nothing server-side: format, length or reserved words.
+- `getUserTags` ignores `bookmarksVisibility`.
+- Text, comment, tag and profile fields have no length limits.
+- Feeds and CLI lists cannot page past the first batch.
+- `cascadeDeleteUser` misses the Curius mapping and CLI auth tables.
 
-### `VITE_SERVER_URL` is dead weight
+**Release**
 
-`apps/web/src/lib/env.ts` throws if `VITE_SERVER_URL` isn't set, but nothing in the codebase actually reads it anymore (post-Convex). Either delete `env.ts` or drop the validation so builds don't require a no-op var.
+- `VITE_*` values exported by devenv or bun overrode `.env.production`, so
+  release builds inlined the dev backend. Fixed.
+- 273 dependency advisories, now 7, all in build-time parsers.
 
-## P3 — Code quality (needs re-verification)
+## Backend contract
 
-The content-script UI was rewritten from Lit to Solid.js in `4ccbbe4`. `annotation-controller.ts` no longer exists, `margin-annotations` went from ~800 lines to ~140, and positioning is now handled by a custom `useFloating` hook (`apps/extension/content-ui/use-floating.ts`). The original concerns below were filed against the Lit code — before re-adding them, re-verify against the Solid implementation:
+UI work may rely on these before they land.
 
-- **Margin annotations hiding when the highlight leaves the viewport.** `IntersectionObserver` hookup needs checking in `annotation-item.tsx` (current margin annotations component) against the Lit version's behavior.
-- **Expanded annotation / comment-panel positioning on scroll.** `comment-panel.tsx` uses `useFloating`, but verify it repositions (or dismisses) on scroll rather than staying fixed.
-- **Comment indicator presence when no highlights anchor.** `comment-indicator.tsx` (351 lines, rewritten) — the old concern was a fixed `top:16px;right:16px` badge that showed even when all annotations were orphaned. Confirm the Solid version conditions on `manager()` having active anchors.
-- **Cleanup ordering between positioning + anchor manager.** Solid's `onCleanup` replaces the old manual teardown paths; verify both mount/unmount paths converge through the same cleanup.
+| Function                               | Shape                                                                                                                                                          |
+| -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `friendships.listPending` / `listSent` | existing                                                                                                                                                       |
+| `friendships.accept` / `reject`        | `{ id }`, existing                                                                                                                                             |
+| `friendships.cancelRequest`            | `{ id }`                                                                                                                                                       |
+| `users.searchPeople`                   | `{ q }` → `{ _id, name, username, image, relationship, friendshipId }[]`; matches name/username prefix or exact email, never returns an email                  |
+| `users.getByUsername`                  | adds `relationship`, `friendshipId`, `canViewBookmarks`                                                                                                        |
+| `relationship`                         | `"self" \| "friends" \| "incoming" \| "outgoing" \| "none"`                                                                                                    |
+| `bookmarks.listReadLater`              | `{ limit? }` → `{ items, total }`, `to-read` only                                                                                                              |
+| `feed.home`                            | `{ limit? }` → `{ items, hasFriends }`; friends' highlights and bookmarks interleaved by time, `items[].kind` is `"highlight" \| "bookmark"`, each with `user` |
+| `highlights.listMine`                  | existing, paginated                                                                                                                                            |
+| `search.search`                        | results gain `user` and, for comments, `highlightText`                                                                                                         |
+| `users.deleteAccount`                  | `{ confirmUsername }`                                                                                                                                          |
+| `users.exportData`                     | action, no args → JSON of everything the user owns                                                                                                             |
+| `POST /api/_dev/create-user`           | dev only: `{ email, name, username }`, idempotent; for isolated e2e users                                                                                      |
 
-## Moot (closed by the Convex migration)
+## Curius contract
 
-Kept here for audit only — do not reopen without rethinking.
+See "Contract" in [docs/curius-experience.md](docs/curius-experience.md).
 
-- ~~Bookshelf search graceful-degrade when OpenAI/pgvector is unavailable~~ — pgvector and the OpenAI embedding pipeline are gone. Search now uses Convex `searchIndex` (`convex/schema.ts` → `searchContent` field on highlights/bookmarks/comments).
-- ~~Backfill script for search-index embeddings~~ — `packages/db` no longer exists; `searchContent` is populated inline at write time.
-- ~~`/bookshelf` → `/library` route rename~~ — done (`apps/web/src/routes/library.tsx`).
+## After launch
+
+- Change who can see several selected pages at once in the library. Use the
+  Settings confirmation when more people would see them, and when narrowing, say
+  that copies already on Curius stay there.
+- Edit a page's note in Gloss. Notes imported from Curius are only shown.
+- Bring over pages saved directly on Curius automatically, without "Import again".
+- Reply to Curius comments from Gloss, and bring the conversation back.
+- On the homepage, save a friend's page to read later with `r`. `bookmarks.create`
+  refuses pages already saved, so it needs a call that adds the tag instead.
+- On the homepage, fill a friend's passage in yellow when the reader marked it too.
+  `feed.home` has to say so first.
+- On the homepage, say how many of a passage's comments are new.
+- Drop the old extension ID from `EXTENSION_ORIGINS` in production.
+- Safari: closing a dialog that was opened with the mouse moves keyboard focus to the first link of the page, because Safari doesn't focus a clicked button. The page doesn't scroll. Give `Dialog` and `ConfirmDialog` a `finalFocus`, as `TagPopover` has.

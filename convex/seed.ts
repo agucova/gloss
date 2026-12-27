@@ -10,8 +10,9 @@ import { components } from "./_generated/api";
  * endpoint, no password). Playwright logs seed users in via the
  * testUtils plugin exposed at /api/auth/_dev/create-session.
  */
-import { internalMutation } from "./_generated/server";
+import { internalMutation, type MutationCtx } from "./_generated/server";
 import { authComponent } from "./auth";
+import { recount } from "./lib/stats";
 import { hashUrl, normalizeUrl } from "./lib/url";
 
 // ─── Seed data ──────────────────────────────────────
@@ -64,6 +65,48 @@ function createSelector(text: string) {
 	};
 }
 
+/**
+ * Content tables the seed owns outright. Every run clears these before
+ * inserting so `seed:run` is idempotent — without this, a second run
+ * doubles every highlight, bookmark, tag and friendship in the
+ * deployment. `users` is deliberately excluded: those rows are joined to
+ * Better-Auth component rows and are upserted by email instead.
+ */
+const SEEDED_CONTENT_TABLES = [
+	"bookmarkTags",
+	"commentMentions",
+	"comments",
+	"highlights",
+	"bookmarks",
+	"tags",
+	"friendships",
+] as const;
+
+/**
+ * Look up a seeded user id by username, failing loudly rather than with a
+ * non-null assertion. Every caller indexes with a literal from the tables
+ * below, so a miss means the seed data itself is inconsistent.
+ */
+function seedUser(
+	userIds: Record<string, Id<"users">>,
+	username: string
+): Id<"users"> {
+	const id = userIds[username];
+	if (!id) {
+		throw new Error(`Seed: no user seeded for username "${username}"`);
+	}
+	return id;
+}
+
+async function clearSeededContent(ctx: MutationCtx) {
+	for (const table of SEEDED_CONTENT_TABLES) {
+		const rows = await ctx.db.query(table).collect();
+		for (const row of rows) {
+			await ctx.db.delete(row._id);
+		}
+	}
+}
+
 export const run = internalMutation({
 	args: {},
 	handler: async (ctx) => {
@@ -75,6 +118,8 @@ export const run = internalMutation({
 					"This gate prevents the seed from ever running on prod."
 			);
 		}
+
+		await clearSeededContent(ctx);
 
 		// Create each seed user by:
 		//   1. inserting the Better-Auth `user` row via the component adapter,
@@ -182,8 +227,8 @@ export const run = internalMutation({
 		];
 		for (const f of friendships) {
 			await ctx.db.insert("friendships", {
-				requesterId: userIds[f.r]!,
-				addresseeId: userIds[f.a]!,
+				requesterId: seedUser(userIds, f.r),
+				addresseeId: seedUser(userIds, f.a),
 				status: f.status,
 			});
 		}
@@ -313,7 +358,8 @@ export const run = internalMutation({
 			const urlHash = await hashUrl(normalized);
 			const domain = new URL(normalized).hostname.replace(/^www\./, "");
 			const id = await ctx.db.insert("highlights", {
-				userId: userIds[h.user]!,
+				savedAt: Date.now(),
+				userId: seedUser(userIds, h.user),
 				url: normalized,
 				urlHash,
 				selector: createSelector(h.text),
@@ -413,7 +459,8 @@ export const run = internalMutation({
 			const urlHash = await hashUrl(normalized);
 			const domain = new URL(normalized).hostname.replace(/^www\./, "");
 			const id = await ctx.db.insert("bookmarks", {
-				userId: userIds[b.user]!,
+				savedAt: Date.now(),
+				userId: seedUser(userIds, b.user),
 				url: normalized,
 				urlHash,
 				title: b.title,
@@ -439,7 +486,7 @@ export const run = internalMutation({
 		const tagIds: Record<string, Id<"tags">> = {};
 		for (const t of tagDefs) {
 			const id = await ctx.db.insert("tags", {
-				userId: userIds[t.user]!,
+				userId: seedUser(userIds, t.user),
 				name: t.name,
 				color: t.color,
 				isSystem: false,
@@ -556,13 +603,15 @@ export const run = internalMutation({
 			if (hId) {
 				await ctx.db.insert("comments", {
 					highlightId: hId,
-					authorId: userIds[c.author]!,
+					authorId: seedUser(userIds, c.author),
 					content: c.content,
 					searchContent: c.content,
 				});
 			}
 		}
 		console.log(`Created ${commentData.length} comments`);
+
+		for (const userId of Object.values(userIds)) await recount(ctx, userId);
 
 		console.log("\n=== Seed Complete ===");
 		console.log("Test users: agucova, alicechen, bobm, carol, danw, evej");

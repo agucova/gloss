@@ -1,111 +1,104 @@
-import { expect, test } from "@playwright/test";
-
 import { createTmpConfigDir, mintTestApiKey, spawnCli } from "../fixtures/cli";
-import { SEED_USERS } from "../fixtures/seed-ids";
+import { addBookmark, addHighlight } from "../fixtures/data";
+import { expect, test } from "../fixtures/web";
 
-// Mint once per describe — the CLI commands below all just read with it.
-let apiKey: string;
-
-test.beforeAll(() => {
-	apiKey = mintTestApiKey(SEED_USERS.agucova.email);
-});
-
-async function runCli(args: string[]) {
-	const configDir = createTmpConfigDir();
-	const cli = spawnCli(args, { apiKey, configDir });
-	const code = await cli.waitForExit(20_000);
+async function run(args: string[], apiKey?: string) {
+	const cli = spawnCli(args, { apiKey, configDir: createTmpConfigDir() });
+	const code = await cli.waitForExit();
 	return { code, stdout: cli.stdout(), stderr: cli.stderr() };
 }
 
-test.describe("CLI commands (read-only, API key auth)", () => {
-	test("whoami returns the seed user's profile", async () => {
-		// whoami has no --format flag; parse the human-readable output.
-		const { code, stdout } = await runCli(["auth", "whoami"]);
-		expect(code).toBe(0);
-		expect(stdout).toContain(SEED_USERS.agucova.email);
-		expect(stdout).toContain(SEED_USERS.agucova.name);
+test("lists and searches exactly the user's library", async ({ newUser }) => {
+	const [ada, ben] = await Promise.all([newUser("Ada"), newUser("Ben")]);
+	await addHighlight(ada, "https://example.com/1", "Quokka one", "private");
+	await addHighlight(ada, "https://example.com/2", "Quokka two", "public");
+	await addBookmark(ada, {
+		url: "https://example.com/3",
+		title: "Quokka, a guide",
+		tags: ["animals"],
 	});
+	await addHighlight(ben, "https://example.com/4", "Quokka hidden", "private");
+	const apiKey = mintTestApiKey(ada.email);
+	const json = async (...args: string[]) => {
+		const result = await run([...args, "--format", "json"], apiKey);
+		expect(result.stderr).toBe("");
+		expect(result.code).toBe(0);
+		return JSON.parse(result.stdout);
+	};
 
-	test("search returns results with the expected shape", async () => {
-		const { code, stdout } = await runCli([
-			"search",
-			"the",
-			"--format",
-			"json",
-			"--limit",
-			"5",
-		]);
-		expect(code).toBe(0);
-		const parsed = JSON.parse(stdout);
-		expect(parsed.results).toBeInstanceOf(Array);
-		expect(parsed.meta.query).toBe("the");
-		for (const row of parsed.results) {
-			expect(row.id).toBeTruthy();
-			expect(["highlight", "bookmark", "comment"]).toContain(row.type);
-			expect(row.createdAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
-		}
-	});
+	const [highlights, bookmarks, tags, search, tagged, none] = await Promise.all(
+		[
+			json("highlights"),
+			json("bookmarks"),
+			json("tags"),
+			json("search", "quokka", "--limit", "50"),
+			json("search", "quokka", "--tag", "animals"),
+			json("search", "zzzzqqqq"),
+		]
+	);
+	expect(highlights.items).toMatchObject([
+		{ text: "Quokka two", visibility: "public" },
+		{ text: "Quokka one", visibility: "private" },
+	]);
+	expect(bookmarks.items).toMatchObject([
+		{ title: "Quokka, a guide", tags: [{ name: "animals" }] },
+	]);
+	expect(tags.tags).toMatchObject([{ name: "animals" }]);
+	const found = search.results.map(
+		(result: { text?: string; title?: string }) => result.text ?? result.title
+	);
+	expect(found).toEqual(
+		expect.arrayContaining(["Quokka one", "Quokka two", "Quokka, a guide"])
+	);
+	expect(found).not.toContain("Quokka hidden");
+	expect(tagged.results).toMatchObject([{ title: "Quokka, a guide" }]);
+	expect(none.results).toEqual([]);
+});
 
-	test("highlights returns the caller's items", async () => {
-		const { code, stdout } = await runCli([
-			"highlights",
-			"--format",
-			"json",
-			"--limit",
-			"5",
-		]);
-		expect(code).toBe(0);
-		const parsed = JSON.parse(stdout);
-		expect(parsed.items).toBeInstanceOf(Array);
-		if (parsed.items.length > 0) {
-			for (const h of parsed.items) {
-				expect(h.id).toBeTruthy();
-				expect(h.text).toBeTruthy();
-				expect(["private", "friends", "public"]).toContain(h.visibility);
-			}
-		}
-	});
+test("a limit larger than one page follows the cursor", async ({ newUser }) => {
+	const ada = await newUser("Ada");
+	const texts = Array.from({ length: 5 }, (_, index) => `Line ${index}`);
+	for (const text of texts) {
+		await addHighlight(ada, "https://example.com/1", text, "private");
+	}
+	const apiKey = mintTestApiKey(ada.email);
+	const two = await run(["highlights", "--limit", "2", "-f", "json"], apiKey);
+	const page = JSON.parse(two.stdout);
+	expect(page.items).toHaveLength(2);
+	expect(page.nextCursor).toBeTruthy();
 
-	test("bookmarks returns the caller's items", async () => {
-		const { code, stdout } = await runCli([
-			"bookmarks",
-			"--format",
-			"json",
-			"--limit",
-			"5",
-		]);
-		expect(code).toBe(0);
-		const parsed = JSON.parse(stdout);
-		expect(parsed.items).toBeInstanceOf(Array);
-		if (parsed.items.length > 0) {
-			for (const b of parsed.items) {
-				expect(b.id).toBeTruthy();
-				expect(b.url).toBeTruthy();
-			}
-		}
+	const all = await run(["highlights", "--limit", "50", "-f", "json"], apiKey);
+	expect(JSON.parse(all.stdout)).toMatchObject({
+		items: texts.toReversed().map((text) => ({ text })),
+		nextCursor: null,
 	});
+});
 
-	test("tags returns the caller's tags", async () => {
-		const { code, stdout } = await runCli(["tags", "--format", "json"]);
-		expect(code).toBe(0);
-		const parsed = JSON.parse(stdout);
-		expect(parsed.tags).toBeInstanceOf(Array);
-		for (const t of parsed.tags) {
-			expect(t.id).toBeTruthy();
-			expect(t.name).toBeTruthy();
-		}
-	});
+test("mistakes are reported instead of ignored", async ({ newUser }) => {
+	const apiKey = mintTestApiKey((await newUser("Ada")).email);
+	const cases: Array<[args: string[], message: RegExp]> = [
+		[["search", "x", "--tag", "nope"], /no tag named "nope"/],
+		[["search", "x", "--type", "nope"], /Unknown type/],
+		[["search", "x", "--after", "nope"], /not a date/],
+		[["search", "x", "--format", "nope"], /one of/],
+		[["highlights", "--limit", "0"], /positive whole number/],
+	];
+	await Promise.all(
+		cases.map(async ([args, message]) => {
+			const { code, stderr } = await run(args, apiKey);
+			expect(code).not.toBe(0);
+			expect(stderr).toMatch(message);
+		})
+	);
+});
 
-	test("invalid API key exits nonzero with a clear error", async () => {
-		const configDir = createTmpConfigDir();
-		const cli = spawnCli(["highlights", "--format", "json"], {
-			apiKey: "gloss_sk_not_a_real_key",
-			configDir,
-		});
-		const code = await cli.waitForExit(15_000);
-		expect(code).not.toBe(0);
-		expect(cli.stderr() + cli.stdout()).toMatch(
-			/Authentication required|401|Not authenticated/i
-		);
-	});
+test("a missing or wrong key fails clearly", async () => {
+	const [missing, wrong] = await Promise.all([
+		run(["highlights"]),
+		run(["highlights"], "gloss_sk_not_a_real_key"),
+	]);
+	expect(missing.code).not.toBe(0);
+	expect(missing.stderr).toContain("gloss auth login");
+	expect(wrong.code).not.toBe(0);
+	expect(wrong.stderr).toMatch(/authentication required/i);
 });

@@ -1,37 +1,39 @@
 import { api } from "@convex/_generated/api";
 import { cn } from "@gloss/dashboard";
 import { useForm } from "@tanstack/react-form";
-import { createFileRoute, redirect, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useMutation, useQuery } from "convex/react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import z from "zod";
 
 import Loader from "@/components/loader";
+import { LEAD, LoadingRows, Page, TITLE } from "@/components/page";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { authClient } from "@/lib/auth-client";
-import { hasCompletedWelcome } from "@/lib/onboarding";
+import { errorMessage } from "@/lib/errors";
+import { nextOnboardingStep } from "@/lib/onboarding";
+import { requireSession } from "@/lib/require-session";
+import { sanitizeReturnTo } from "@/lib/return-to";
 
 const USERNAME_PATTERN = /^[a-zA-Z0-9_]+$/;
 
 export const Route = createFileRoute("/u/setup")({
 	component: UsernameSetupPage,
-	beforeLoad: async () => {
-		const session = await authClient.getSession();
-		if (!session.data) {
-			redirect({
-				to: "/login",
-				throw: true,
-			});
-		}
-		return { session: session.data };
-	},
+	validateSearch: (search: Record<string, unknown>): { returnTo?: string } => ({
+		returnTo: typeof search.returnTo === "string" ? search.returnTo : undefined,
+	}),
+	beforeLoad: requireSession,
+	head: () => ({ meta: [{ title: "Choose a username · Gloss" }] }),
 });
 
 function UsernameSetupPage() {
 	const navigate = useNavigate();
+	const returnTo = sanitizeReturnTo(
+		Route.useSearch().returnTo,
+		window.location.origin
+	);
 	const [checkingUsername, setCheckingUsername] = useState("");
 	const [debouncedUsername, setDebouncedUsername] = useState("");
 
@@ -44,22 +46,20 @@ function UsernameSetupPage() {
 		debouncedUsername.length >= 3 ? { username: debouncedUsername } : "skip"
 	);
 
-	// Redirect if user already has a username. Returning users with a username
-	// skip straight to their profile; first-timers route through /welcome to
-	// offer the Curius import.
+	// Covers both arriving here with a username and having just claimed one.
 	useEffect(() => {
 		if (!profile?.username) return;
-		navigate({
-			to: hasCompletedWelcome() ? `/u/${profile.username}` : "/welcome",
-		});
-	}, [profile?.username, navigate]);
+		if (returnTo) {
+			window.location.replace(returnTo);
+			return;
+		}
+		void navigate({ to: nextOnboardingStep(profile), replace: true });
+	}, [profile, navigate, returnTo]);
 
 	// Debounce username check
 	useEffect(() => {
 		const timer = setTimeout(() => {
-			if (checkingUsername.length >= 3) {
-				setDebouncedUsername(checkingUsername);
-			}
+			setDebouncedUsername(checkingUsername);
 		}, 300);
 		return () => clearTimeout(timer);
 	}, [checkingUsername]);
@@ -71,12 +71,8 @@ function UsernameSetupPage() {
 		onSubmit: async ({ value }) => {
 			try {
 				await setUsernameMutation({ username: value.username.toLowerCase() });
-				toast.success("Username set successfully!");
-				navigate({ to: "/welcome" });
 			} catch (err) {
-				toast.error(
-					err instanceof Error ? err.message : "Failed to set username"
-				);
+				toast.error(errorMessage(err, "Couldn't claim that username."));
 			}
 		},
 		validators: {
@@ -95,114 +91,98 @@ function UsernameSetupPage() {
 
 	if (profile === undefined) {
 		return (
-			<div className="flex min-h-[calc(100vh-4rem)] items-center justify-center">
-				<Loader />
-			</div>
+			<Page>
+				<LoadingRows rows={2} />
+			</Page>
 		);
 	}
 
-	const isAvailable = availability?.available;
+	// The result describes the debounced name, so it only counts once typing
+	// has settled on that same name.
+	const isSettled = checkingUsername === debouncedUsername;
+	const isLongEnough = checkingUsername.length >= 3;
+	const isAvailable = isSettled && availability?.available;
 	const checkingAvailability =
-		debouncedUsername.length >= 3 && availability === undefined;
-	const showAvailability =
-		debouncedUsername.length >= 3 && !checkingAvailability;
+		isLongEnough && (!isSettled || availability === undefined);
+	const showAvailability = isLongEnough && !checkingAvailability;
 
 	return (
-		<div className="flex min-h-[calc(100vh-4rem)] flex-col items-center justify-center px-6 py-16">
-			<div
-				aria-hidden="true"
-				className="pointer-events-none absolute top-1/3 h-72 w-72 rounded-full bg-amber-100/30 blur-3xl dark:bg-amber-500/5"
-			/>
+		<Page className="max-w-[440px]">
+			<h1 className={TITLE}>Choose your username</h1>
+			<p className={`mt-3 wrap-anywhere ${LEAD}`}>
+				Friends will find you at gloss.space/u/
+				<span className="text-ink">{checkingUsername || "username"}</span>
+			</p>
 
-			<div className="relative w-full max-w-sm">
-				<div className="mb-10 text-center">
-					<h1 className="text-lg font-medium tracking-tight text-foreground">
-						Choose your username
-					</h1>
-					<p className="mt-2 text-sm leading-relaxed text-muted-foreground">
-						This will be your profile URL: gloss.space/u/
-						<span className="font-medium text-foreground">
-							{checkingUsername || "username"}
-						</span>
-					</p>
-				</div>
-
-				<form
-					className="space-y-5"
-					onSubmit={(e) => {
-						e.preventDefault();
-						e.stopPropagation();
-						form.handleSubmit();
-					}}
-				>
-					<form.Field name="username">
-						{(field) => (
-							<div className="space-y-2">
-								<Label className="text-xs font-normal text-muted-foreground">
-									Username
-								</Label>
-								<div className="relative">
-									<Input
-										autoComplete="username"
-										className="h-10 rounded-lg text-sm"
-										id={field.name}
-										name={field.name}
-										onBlur={field.handleBlur}
-										onChange={(e) => {
-											field.handleChange(e.target.value);
-											setCheckingUsername(e.target.value);
-										}}
-										placeholder="your_username"
-										value={field.state.value}
-									/>
-									{checkingAvailability && (
-										<div className="absolute top-1/2 right-3 -translate-y-1/2">
-											<Loader className="h-4 w-4" inline />
-										</div>
-									)}
-								</div>
-
-								{showAvailability && (
-									<p
-										className={cn(
-											"text-xs",
-											isAvailable ? "text-green-600" : "text-destructive"
-										)}
-									>
-										{isAvailable
-											? "Username is available"
-											: "Username is already taken"}
-									</p>
-								)}
-
-								{field.state.meta.errors[0]?.message && (
-									<p className="text-xs text-destructive" role="alert">
-										{field.state.meta.errors[0].message}
-									</p>
+			<form
+				className="mt-7 space-y-5"
+				onSubmit={(e) => {
+					e.preventDefault();
+					e.stopPropagation();
+					form.handleSubmit();
+				}}
+			>
+				<form.Field name="username">
+					{(field) => (
+						<div className="space-y-2">
+							<Label className="g-label" htmlFor={field.name}>
+								Username
+							</Label>
+							<div className="relative">
+								<Input
+									autoComplete="username"
+									autoCapitalize="none"
+									id={field.name}
+									name={field.name}
+									onBlur={field.handleBlur}
+									onChange={(e) => {
+										field.handleChange(e.target.value);
+										setCheckingUsername(e.target.value);
+									}}
+									placeholder="your_username"
+									value={field.state.value}
+								/>
+								{checkingAvailability && (
+									<div className="absolute top-1/2 right-3 -translate-y-1/2">
+										<Loader className="h-4 w-4" inline />
+									</div>
 								)}
 							</div>
-						)}
-					</form.Field>
 
-					<form.Subscribe>
-						{(state) => (
-							<Button
-								className="mt-2 h-10 w-full rounded-lg text-sm"
-								disabled={
-									!state.canSubmit || state.isSubmitting || !isAvailable
-								}
-								type="submit"
-							>
-								{state.isSubmitting ? "Setting username..." : "Claim username"}
-							</Button>
-						)}
-					</form.Subscribe>
-				</form>
+							{showAvailability && (
+								<p
+									className={cn(
+										"text-meta",
+										isAvailable ? "text-act" : "text-bad"
+									)}
+								>
+									{isAvailable
+										? "Available"
+										: (availability?.reason ?? "That one isn't available")}
+								</p>
+							)}
 
-				<p className="mt-6 text-center text-xs text-muted-foreground">
-					You can change your username later in your profile settings.
-				</p>
-			</div>
-		</div>
+							{field.state.meta.errors[0]?.message && (
+								<p className="text-meta text-bad" role="alert">
+									{field.state.meta.errors[0].message}
+								</p>
+							)}
+						</div>
+					)}
+				</form.Field>
+
+				<form.Subscribe>
+					{(state) => (
+						<Button
+							size="lg"
+							disabled={!state.canSubmit || state.isSubmitting || !isAvailable}
+							type="submit"
+						>
+							{state.isSubmitting ? "Claiming" : "Claim username"}
+						</Button>
+					)}
+				</form.Subscribe>
+			</form>
+		</Page>
 	);
 }

@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<title>Live page</title>
+	</head>
+	<body>
+		<aside id="ticker"></aside>
+		<main id="feed"></main>
+		<script>
+			const ARTICLES = {
+				one: "<p>The first article talks about rivers and their deltas.</p>",
+				two: "<p>The second article talks about mountains and their snow.</p>",
+			};
+			const feed = document.querySelector("#feed");
+
+			// Client-side routing, as an app would do it.
+			window.go = (name) => {
+				history.pushState(null, "", `./${name}`);
+				feed.innerHTML = ARTICLES[name];
+			};
+			// Never goes quiet: a clock, and a scroll position kept in the URL.
+			window.churn = () =>
+				setInterval(() => {
+					document.querySelector("#ticker").textContent = String(Math.random());
+					history.replaceState(null, "", `#at-${Date.now()}`);
+				}, 30);
+			window.appendPosts = (from, to) => {
+				for (let i = from; i < to; i++) {
+					feed.insertAdjacentHTML(
+						"beforeend",
+						`<article><p>Post number ${i} says something short.</p></article>`
+					);
+				}
+			};
+
+			const name = location.pathname.split("/").at(-1);
+			if (ARTICLES[name]) feed.innerHTML = ARTICLES[name];
+			else window.appendPosts(0, 5);
+		</script>
+	</body>
+</html>

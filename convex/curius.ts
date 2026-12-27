@@ -1,694 +1,726 @@
-import { CuriusAuthError, CuriusClient } from "@gloss/curius";
-import { v } from "convex/values";
+import { CuriusError } from "@gloss/curius/errors";
+import { causeOf } from "@gloss/curius/health";
+import { ConvexError, type Infer, v } from "convex/values";
 
 import type { Id } from "./_generated/dataModel";
-import type { MutationCtx } from "./_generated/server";
 
-import { api, internal } from "./_generated/api";
+import { internal } from "./_generated/api";
 import {
 	action,
 	internalMutation,
-	internalQuery,
 	mutation,
+	type MutationCtx,
 	query,
+	type QueryCtx,
 } from "./_generated/server";
-import { requireAuth } from "./lib/auth";
+import { describeSync } from "./curiusOutbox";
+import { getAuthenticatedUser, requireAuth } from "./lib/auth";
+import { currentKeyVersion, readSession } from "./lib/curiusSession";
 import {
-	type BridgeFeedItem,
-	type FeedMapping,
-	collectAuthorCuriusIds,
-	shapeFeedFromLibrary,
-} from "./lib/curiusFeed";
-import { hashUrl, normalizeUrl } from "./lib/url";
+	deleteSessions,
+	dropJob,
+	findConnection,
+	findConnectionRow,
+	findLeftover,
+	findCuriusOwner,
+	forgetAccount,
+	getControlFor,
+	getTimings,
+	isBlocked,
+	isHeld,
+	removeBookmarkCopy,
+	removeHighlightCopy,
+	removePage,
+	sendsNewSaves,
+	withdrawSaves,
+} from "./lib/curiusSync";
+import { withNewSession } from "./lib/curiusTransport";
+import { publicUser } from "./lib/friends";
+import { LIMITS, truncate } from "./lib/limits";
+import { assertWithinLimit } from "./lib/ratelimit";
+import { importedDate } from "./lib/recency";
+import { getCounts } from "./lib/stats";
+import { hashPage, normalizeUrl, parseBucket, safeProfileUrl } from "./lib/url";
+import { visibilityValidator } from "./lib/validators";
+import { canViewProfile } from "./lib/visibility";
 
 /**
- * Any `lastImportStatus === "running"` row whose `lastImportStartedAt` is older
- * than this is treated as abandoned (extension tab closed mid-import, network
- * died, etc.). The UI surfaces it as "stalled" and the next startImport call
- * sweeps it.
- */
-const STALLED_IMPORT_MS = 15 * 60 * 1000;
-
-/**
- * Store (or replace) the user's Curius JWT plus identity fields returned by
- * `client.login` + `client.getUser`. Also upserts the user's own row into
- * `curiusUserMappings` with `glossUserId` pointed at themselves, so bridge
- * queries and importers can treat the current user symmetrically with every
- * other Curius identity they encounter.
+ * Curius, as clients see it. See docs/curius-experience.md.
  *
- * The token is obtained by the extension via `POST curius.app/api/login`; it
- * never traverses Convex. We only persist the resulting JWT.
+ * The extension hands over the user's Curius session once. From then on the
+ * server does all the reading and writing, in curiusWorker.ts. A session is
+ * stored sealed, and no function returns one in any form.
+ *
+ * Curius tells us whose session it is, so a connected account is verified. It
+ * may point out that two people know each other, but never makes them friends.
  */
-export const setCredentials = mutation({
-	args: {
-		token: v.string(),
-		tokenExpiresAt: v.optional(v.number()),
-		curiusUserId: v.string(),
-		curiusUsername: v.string(),
-		firstName: v.string(),
-		lastName: v.string(),
-	},
-	handler: async (ctx, args) => {
-		const { userId } = await requireAuth(ctx);
-		const now = Date.now();
 
-		const existing = await ctx.db
-			.query("curiusCredentials")
-			.withIndex("by_userId", (q) => q.eq("userId", userId))
-			.first();
+const MINUTE = 60 * 1000;
+const FRIENDS_STALE_MS = 15 * MINUTE;
+/** How long friends' saves are kept without a refresh. */
+const FRIENDS_TTL_MS = 14 * 24 * 60 * MINUTE;
+const MAX_LABEL = 200;
+const MAX_TO_READ_PAGES = 20;
 
-		if (existing) {
-			await ctx.db.patch(existing._id, {
-				token: args.token,
-				tokenExpiresAt: args.tokenExpiresAt,
-				curiusUserId: args.curiusUserId,
-				curiusUsername: args.curiusUsername,
-				lastVerifiedAt: now,
-				updatedAt: now,
-				// Clear stale "token_expired" state so the UI recovers automatically
-				// on a fresh connect without needing an explicit reset path.
-				lastImportError: undefined,
-			});
-		} else {
-			await ctx.db.insert("curiusCredentials", {
-				userId,
-				token: args.token,
-				tokenExpiresAt: args.tokenExpiresAt,
-				curiusUserId: args.curiusUserId,
-				curiusUsername: args.curiusUsername,
-				lastVerifiedAt: now,
-				updatedAt: now,
-			});
-		}
+// ─── Connecting ─────────────────────────────────────
 
-		const existingMapping = await ctx.db
-			.query("curiusUserMappings")
-			.withIndex("by_curiusUserId", (q) =>
-				q.eq("curiusUserId", args.curiusUserId)
-			)
-			.first();
+type ConnectResult =
+	| { ok: true; reconnected: boolean }
+	| { error: "login" | "unreachable" | "taken" | "changed" };
 
-		if (existingMapping) {
-			// Always point the mapping at the current Gloss user — if someone
-			// else was previously linked to this Curius ID, the latest connect
-			// wins (which matches the semantics of "whoever can authenticate as
-			// this Curius account owns the mapping").
-			await ctx.db.patch(existingMapping._id, {
-				glossUserId: userId,
-				curiusUsername: args.curiusUsername,
-				firstName: args.firstName,
-				lastName: args.lastName,
-				updatedAt: now,
-			});
-		} else {
-			await ctx.db.insert("curiusUserMappings", {
-				curiusUserId: args.curiusUserId,
-				curiusUsername: args.curiusUsername,
-				firstName: args.firstName,
-				lastName: args.lastName,
-				glossUserId: userId,
-				updatedAt: now,
-			});
+/**
+ * Check a Curius session from the extension, and keep it until the user
+ * confirms the account (`getPending`, `confirmConnect`). If that account is
+ * already connected, this logs it in again and nothing needs confirming.
+ */
+export const beginConnect = action({
+	// Deliberately loose: Convex quotes arguments it rejects, and an error
+	// about this one would put someone's login in the logs. Typed for callers
+	// by `CuriusSession` in @gloss/curius/session.
+	args: { session: v.any() },
+	handler: async (ctx, args): Promise<ConnectResult> => {
+		const session = readSession(args.session);
+		const userId: Id<"users"> | null = await ctx.runQuery(
+			internal.users.getMyIdInternal,
+			{}
+		);
+		if (!userId) throw new ConvexError("Authentication required");
+		if (!session) return { error: "login" };
+		// Fail before asking Curius anything if the answer couldn't be stored.
+		currentKeyVersion();
+		const person = await ctx.runMutation(internal.curiusSessions.begin, {
+			userId,
+		});
+		if (!person) return { error: "unreachable" };
+
+		try {
+			const { value: account, sealed } = await withNewSession(
+				ctx,
+				{ userId, email: person.email },
+				session,
+				async (client) => {
+					const { id, legacyId, handle, name } = await client.getAccount();
+					const { received: pages } = await client.getSearchIndex(id);
+					// The only way to count these is to list them.
+					let toRead = 0;
+					for (let page = 0; page < MAX_TO_READ_PAGES; page++) {
+						if (toRead >= pages) break;
+						const { received } = await client.getBookmarks(id, page, "toRead");
+						if (received === 0) break;
+						toRead += received;
+					}
+					return {
+						curiusUserId: id,
+						legacyUserId: legacyId ? String(legacyId) : undefined,
+						handle: handle.slice(0, MAX_LABEL),
+						name: name.slice(0, MAX_LABEL),
+						counts: { pages, toRead, highlights: null },
+					};
+				}
+			);
+			const outcome: "taken" | "reconnected" | "pending" =
+				await ctx.runMutation(internal.curiusSessions.store, {
+					userId,
+					sealed,
+					account,
+				});
+			if (outcome === "taken") return { error: "taken" };
+			return { ok: true, reconnected: outcome === "reconnected" };
+		} catch (error) {
+			if (error instanceof CuriusError) return { error: causeOf(error.reason) };
+			throw error;
 		}
 	},
 });
 
+async function findPending(ctx: QueryCtx, userId: Id<"users">) {
+	const sessions = await ctx.db
+		.query("curiusSessions")
+		.withIndex("by_userId", (q) => q.eq("userId", userId))
+		.collect();
+	for (const { _id, pending } of sessions) {
+		if (pending && pending.expiresAt > Date.now()) return { _id, pending };
+	}
+	return null;
+}
+
+/** The Curius account waiting for the user to confirm it. */
+export const getPending = query({
+	args: {},
+	handler: async (ctx) => {
+		const auth = await getAuthenticatedUser(ctx);
+		const found = auth && (await findPending(ctx, auth.userId));
+		if (!found) return null;
+		const { name, handle, counts, expiresAt } = found.pending;
+		return { name, handle, counts, expiresAt };
+	},
+});
+
 /**
- * Forget the user's Curius connection. Imported highlights stay — they're the
- * user's data now, regardless of whether the Curius account is still linked.
- * The user's own `curiusUserMappings` row is also left intact so bridge
- * queries from other users still know who they are.
+ * Connect the pending account and import its library.
+ *
+ * `visibility` is who will see the imported highlights. `sendNewSaves` is the
+ * user's answer to whether new saves go to Curius too, passed only if they
+ * were shown the question. Absent never means yes, and while saving is
+ * unavailable the answer is ignored, so everyone is asked once it opens.
+ */
+export const confirmConnect = mutation({
+	args: {
+		visibility: visibilityValidator,
+		sendNewSaves: v.optional(v.boolean()),
+	},
+	handler: async (ctx, args) => {
+		const { userId } = await requireAuth(ctx);
+		const found = await findPending(ctx, userId);
+		if (!found) {
+			throw new ConvexError("That took too long. Connect Curius again.");
+		}
+		const { curiusUserId, legacyUserId, handle, name, counts } = found.pending;
+		const owner = await findCuriusOwner(ctx, curiusUserId);
+		if (owner && owner !== userId) {
+			throw new ConvexError(
+				"That Curius account is connected to another Gloss account."
+			);
+		}
+
+		// A pending account always differs from the one connected before, if any.
+		await forgetAccount(ctx, userId);
+		const previous = await findConnectionRow(ctx, userId);
+		if (previous) await ctx.db.delete(previous._id);
+		const sessions = await ctx.db
+			.query("curiusSessions")
+			.withIndex("by_userId", (q) => q.eq("userId", userId))
+			.collect();
+		for (const { _id } of sessions) {
+			if (_id === found._id) await ctx.db.patch(_id, { pending: undefined });
+			else await ctx.db.delete(_id);
+		}
+
+		const now = Date.now();
+		const { writes } = await getControlFor(ctx, userId);
+		const connectionId = await ctx.db.insert("curiusCredentials", {
+			userId,
+			curiusUserId,
+			legacyUserId,
+			curiusUsername: handle,
+			displayName: name,
+			connectedAt: now,
+			sendNewSaves: writes === "unavailable" ? undefined : args.sendNewSaves,
+			importVisibility: args.visibility,
+			expectedLinks: counts.pages,
+			feedSeenAt: now,
+			feedRequestedAt: now,
+		});
+		await startImport(ctx, connectionId, userId);
+		await ctx.scheduler.runAfter(0, internal.curiusWorker.refreshFriends, {
+			userId,
+		});
+	},
+});
+
+/** Drop the login that was waiting to be confirmed. */
+export const cancelConnect = mutation({
+	args: {},
+	handler: async (ctx) => {
+		const { userId } = await requireAuth(ctx);
+		await deleteSessions(ctx, userId, { onlyPending: true });
+	},
+});
+
+/**
+ * Forget the connection and its session. Imported items stay: they are the
+ * user's now. Nothing on Curius changes.
  */
 export const disconnect = mutation({
 	args: {},
 	handler: async (ctx) => {
 		const { userId } = await requireAuth(ctx);
-
-		const existing = await ctx.db
-			.query("curiusCredentials")
-			.withIndex("by_userId", (q) => q.eq("userId", userId))
-			.first();
-
-		if (existing) {
-			await ctx.db.delete(existing._id);
-		}
+		await deleteSessions(ctx, userId);
+		await forgetAccount(ctx, userId);
+		const row = await findConnectionRow(ctx, userId);
+		if (row) await ctx.db.delete(row._id);
 	},
 });
 
-/**
- * UI-facing status query for the popup and the web settings Curius section.
- * Returns a derived `lastImportStatus` of `"stalled"` when a running import
- * has been silent past {@link STALLED_IMPORT_MS} — callers can show a "retry"
- * affordance without needing to know the sweep threshold.
- */
+async function requireConnection(ctx: MutationCtx) {
+	const { userId } = await requireAuth(ctx);
+	const row = await findConnection(ctx, userId);
+	if (!row) throw new ConvexError("Connect Curius first.");
+	return row;
+}
+
+/** Connection, import and sync state, for every surface that shows them. */
 export const getConnectionStatus = query({
 	args: {},
 	handler: async (ctx) => {
-		const { userId } = await requireAuth(ctx);
+		const auth = await getAuthenticatedUser(ctx);
+		if (!auth) return { connected: false as const, savingToCurius: false };
+		const { userId } = auth;
+		const { writes } = await getControlFor(ctx, userId);
+		const savingToCurius = writes !== "unavailable";
+		const row = await findConnectionRow(ctx, userId);
+		if (!row) return { connected: false as const, savingToCurius };
 
-		const row = await ctx.db
-			.query("curiusCredentials")
-			.withIndex("by_userId", (q) => q.eq("userId", userId))
-			.first();
-
-		if (!row) {
-			return {
-				connected: false as const,
-			};
-		}
-
-		const storedStatus = row.lastImportStatus;
-		const startedAt = row.lastImportStartedAt;
+		const user = await ctx.db.get(userId);
+		const counts = await getCounts(ctx, userId);
+		const { staleMs } = await getTimings(ctx, userId);
 		const isStalled =
-			storedStatus === "running" &&
-			typeof startedAt === "number" &&
-			Date.now() - startedAt > STALLED_IMPORT_MS;
-
+			row.lastImportStatus === "running" &&
+			Date.now() - (row.updatedAt ?? 0) > staleMs;
 		return {
 			connected: true as const,
-			curiusUsername: row.curiusUsername,
-			tokenExpiresAt: row.tokenExpiresAt,
-			lastVerifiedAt: row.lastVerifiedAt,
-			lastImportStatus: isStalled ? ("stalled" as const) : storedStatus,
+			handle: row.curiusUsername ?? "",
+			name: row.displayName ?? row.curiusUsername ?? "",
+			/** "stalled" is an interrupted import, which resumes by itself. */
+			lastImportStatus: isStalled ? ("stalled" as const) : row.lastImportStatus,
 			lastImportStartedAt: row.lastImportStartedAt,
 			lastImportFinishedAt: row.lastImportFinishedAt,
+			/** "login", "unreachable" or "changed". */
 			lastImportError: row.lastImportError,
 			linksProcessed: row.linksProcessed,
 			highlightsImported: row.highlightsImported,
+			expectedLinks: row.expectedLinks,
+			dropped: row.dropped,
+			missing: row.missing ?? [],
+			/** What undoing the import would remove. */
+			importedCounts: {
+				pages: counts.importedPages ?? 0,
+				highlights: counts.importedHighlights ?? 0,
+			},
+			undoing: row.undoing ?? false,
+			savingToCurius,
+			/** Null until the user has been asked. */
+			sendNewSaves: row.sendNewSaves ?? null,
+			firstSendShown: user?.curiusFirstSendShown ?? false,
+			...(await describeSync(ctx, row)),
 		};
 	},
 });
 
-/**
- * Read the current user's JWT + Curius user ID. Consumed by the extension
- * background script on startup to rehydrate its local cache. Returns null if
- * the user isn't connected to Curius.
- */
-export const getCredentialsForExtension = query({
-	args: {},
-	handler: async (ctx) => {
-		const { userId } = await requireAuth(ctx);
+// ─── Import ─────────────────────────────────────────
 
-		const row = await ctx.db
-			.query("curiusCredentials")
-			.withIndex("by_userId", (q) => q.eq("userId", userId))
-			.first();
-
-		if (!row) return null;
-
-		return {
-			token: row.token,
-			curiusUserId: row.curiusUserId,
-			curiusUsername: row.curiusUsername,
-		};
-	},
-});
-
-/**
- * Batch-hydrate Curius user IDs into `curiusUserMappings` rows for the
- * extension's bridge handler. The extension calls this with the set of
- * authors it's about to render so it can attach `glossUserId` (for linking
- * to migrated friends' Gloss profiles) and proper display names in a single
- * round trip. Unknown Curius IDs are simply omitted from the response.
- */
-export const getMappingsByCuriusIds = query({
-	args: { curiusUserIds: v.array(v.string()) },
-	handler: async (ctx, args) => {
-		await requireAuth(ctx);
-		const results: Record<
-			string,
-			{
-				glossUserId: string | undefined;
-				firstName: string;
-				lastName: string;
-				curiusUsername: string;
-			}
-		> = {};
-		for (const curiusUserId of args.curiusUserIds) {
-			const row = await ctx.db
-				.query("curiusUserMappings")
-				.withIndex("by_curiusUserId", (q) => q.eq("curiusUserId", curiusUserId))
-				.first();
-			if (!row) continue;
-			results[curiusUserId] = {
-				glossUserId: row.glossUserId,
-				firstName: row.firstName,
-				lastName: row.lastName,
-				curiusUsername: row.curiusUsername,
-			};
-		}
-		return results;
-	},
-});
-
-// ============================================================================
-// Import mutations
-// ============================================================================
-
-/**
- * Read a user's credentials row or throw. Used by all import mutations so a
- * half-authenticated caller (session but never connected to Curius) gets a
- * clear error instead of a silent no-op.
- */
-async function getCredentialsRowOrThrow(ctx: MutationCtx) {
-	const { userId } = await requireAuth(ctx);
-	const row = await ctx.db
-		.query("curiusCredentials")
-		.withIndex("by_userId", (q) => q.eq("userId", userId))
-		.first();
-	if (!row) {
-		throw new Error("Not connected to Curius");
-	}
-	return { userId, row };
+async function startImport(
+	ctx: MutationCtx,
+	connectionId: Id<"curiusCredentials">,
+	userId: Id<"users">
+) {
+	const now = Date.now();
+	const runId = crypto.randomUUID();
+	await ctx.db.patch(connectionId, {
+		importJob: { runId, phase: "saved", page: 0, attempts: 0 },
+		lastImportStatus: "running",
+		lastImportStartedAt: now,
+		lastImportFinishedAt: undefined,
+		lastImportError: undefined,
+		linksProcessed: 0,
+		highlightsImported: 0,
+		dropped: undefined,
+		missing: undefined,
+		updatedAt: now,
+	});
+	await ctx.scheduler.runAfter(0, internal.curiusWorker.importStep, {
+		userId,
+		runId,
+	});
 }
 
-/**
- * Begin an import run. Sets the status to "running" and zeroes counters.
- * Concurrent imports are allowed (dedup via `by_importSource_externalId`
- * makes them safe); this call always overwrites, which also sweeps any
- * previously-stalled "running" status left behind by a closed tab.
- */
-export const startImport = mutation({
+/** Import again, to pick up what was saved on Curius since. */
+export const importAgain = mutation({
 	args: {},
 	handler: async (ctx) => {
-		const { row } = await getCredentialsRowOrThrow(ctx);
-		await ctx.db.patch(row._id, {
-			lastImportStatus: "running",
-			lastImportStartedAt: Date.now(),
-			lastImportFinishedAt: undefined,
-			lastImportError: undefined,
-			linksProcessed: 0,
-			highlightsImported: 0,
-			updatedAt: Date.now(),
-		});
+		const row = await requireConnection(ctx);
+		if (row.undoing) {
+			throw new ConvexError("Your last import is still being removed.");
+		}
+		if (row.lastImportStatus === "running") return;
+		if (row.trouble?.cause === "login") {
+			throw new ConvexError("Log in to Curius again to import.");
+		}
+		await assertWithinLimit(ctx, "curiusImportAgain", row.userId);
+		await startImport(ctx, row._id, row.userId);
 	},
 });
 
 /**
- * Incremental progress report from the extension between chunks. Counter
- * values are cumulative totals, not deltas — the extension tracks the running
- * counts and sends them as it goes, which keeps this mutation idempotent.
+ * Remove what imports brought in, except what the user has since made their
+ * own (lib/imports.ts). Runs in batches; `getConnectionStatus` has `undoing`
+ * and the falling `importedCounts`. Nothing on Curius changes.
  */
-export const updateImportProgress = mutation({
-	args: {
-		linksProcessed: v.number(),
-		highlightsImported: v.number(),
-	},
-	handler: async (ctx, args) => {
-		const { row } = await getCredentialsRowOrThrow(ctx);
-		await ctx.db.patch(row._id, {
-			linksProcessed: args.linksProcessed,
-			highlightsImported: args.highlightsImported,
-			updatedAt: Date.now(),
-		});
-	},
-});
-
-/**
- * Mark an import as finished successfully.
- */
-export const finishImport = mutation({
+export const undoImport = mutation({
 	args: {},
 	handler: async (ctx) => {
-		const { row } = await getCredentialsRowOrThrow(ctx);
+		const row = await requireConnection(ctx);
+		if (row.undoing) return;
 		await ctx.db.patch(row._id, {
-			lastImportStatus: "completed",
-			lastImportFinishedAt: Date.now(),
-			updatedAt: Date.now(),
+			undoing: true,
+			importJob: undefined,
+			lastImportStatus: undefined,
+			missing: undefined,
+			dropped: undefined,
+		});
+		await ctx.scheduler.runAfter(0, internal.curiusImport.undoBatch, {
+			userId: row.userId,
+			table: "comments",
+			cursor: null,
 		});
 	},
 });
 
-/**
- * Mark an import as failed with a message. The most common case is
- * `"token_expired"` after the extension catches CuriusAuthError; the popup
- * surfaces this as a reconnect CTA.
- */
-export const failImport = mutation({
-	args: { error: v.string() },
-	handler: async (ctx, args) => {
-		const { row } = await getCredentialsRowOrThrow(ctx);
-		await ctx.db.patch(row._id, {
-			lastImportStatus: "failed",
-			lastImportFinishedAt: Date.now(),
-			lastImportError: args.error,
-			updatedAt: Date.now(),
-		});
+// ─── Saving to Curius ───────────────────────────────
+
+/** Turn sending new saves on or off, or answer the one-time question. */
+export const setSendNewSaves = mutation({
+	args: { on: v.boolean() },
+	handler: async (ctx, { on }) => {
+		const row = await requireConnection(ctx);
+		const { writes } = await getControlFor(ctx, row.userId);
+		if (on && writes === "unavailable") {
+			throw new ConvexError("Saving to Curius isn't available right now.");
+		}
+		await ctx.db.patch(row._id, { sendNewSaves: on });
+		if (!on) await withdrawSaves(ctx, row.userId);
 	},
 });
 
-/**
- * Input shape for one Curius highlight inside a chunk. Context fields are
- * required (empty strings allowed) so the TextQuoteSelector has a consistent
- * shape even when Curius returned no surrounding text.
- */
-const importChunkHighlightValidator = v.object({
-	externalId: v.string(),
-	rawHighlight: v.string(),
-	leftContext: v.string(),
-	rightContext: v.string(),
-});
-
-const importChunkLinkValidator = v.object({
-	url: v.string(),
-	title: v.optional(v.string()),
-	description: v.optional(v.string()),
-	siteName: v.optional(v.string()),
-	highlights: v.array(importChunkHighlightValidator),
-});
-
-/**
- * Ingest a batch of Curius links + their highlights. Called repeatedly from
- * the extension during an import. The dedup keys `(userId, urlHash)` for
- * bookmarks and `(importSource: "curius", externalId)` for highlights make
- * this mutation idempotent — re-running the same chunk is a no-op beyond an
- * `updatedAt` bump.
- *
- * Bookmarks are **insert-if-absent**: native edits win. Highlights are
- * inserted with a quote-only W3C selector built from the Curius
- * text+context, visibility forced to "friends" (matches Curius's sharing
- * model), and `importSource`/`externalId`/`importedAt` set for dedup and
- * bridge-vs-native resolution.
- */
-export const importChunk = mutation({
-	args: {
-		links: v.array(importChunkLinkValidator),
-	},
-	handler: async (ctx, args) => {
+/** Remember that the user saw the "also on your Curius" message. */
+export const markFirstSendShown = mutation({
+	args: {},
+	handler: async (ctx) => {
 		const { userId } = await requireAuth(ctx);
-		const now = Date.now();
-		let bookmarksInserted = 0;
-		let highlightsInserted = 0;
-
-		for (const link of args.links) {
-			let normalizedUrl: string;
-			try {
-				normalizedUrl = normalizeUrl(link.url);
-			} catch {
-				// Skip links with malformed URLs — Curius occasionally has
-				// these in old records; one bad row shouldn't fail the batch.
-				continue;
-			}
-			const urlHash = await hashUrl(normalizedUrl);
-
-			const existingBookmark = await ctx.db
-				.query("bookmarks")
-				.withIndex("by_userId_urlHash", (q) =>
-					q.eq("userId", userId).eq("urlHash", urlHash)
-				)
-				.first();
-
-			if (!existingBookmark) {
-				await ctx.db.insert("bookmarks", {
-					userId,
-					url: normalizedUrl,
-					urlHash,
-					title: link.title,
-					description: link.description,
-					siteName: link.siteName,
-					searchContent: [link.title, link.description]
-						.filter(Boolean)
-						.join(" "),
-				});
-				bookmarksInserted++;
-			}
-
-			for (const highlight of link.highlights) {
-				const existingHighlight = await ctx.db
-					.query("highlights")
-					.withIndex("by_importSource_externalId", (q) =>
-						q
-							.eq("importSource", "curius")
-							.eq("externalId", highlight.externalId)
-					)
-					.first();
-
-				if (existingHighlight) {
-					// Re-import: just bump updatedAt so we can see recency; we
-					// don't overwrite text or selector (would lose any native
-					// edits to imported rows).
-					await ctx.db.patch(existingHighlight._id, { updatedAt: now });
-					continue;
-				}
-
-				await ctx.db.insert("highlights", {
-					userId,
-					url: normalizedUrl,
-					urlHash,
-					selector: {
-						quote: {
-							type: "TextQuoteSelector",
-							exact: highlight.rawHighlight,
-							prefix: highlight.leftContext,
-							suffix: highlight.rightContext,
-						},
-					},
-					text: highlight.rawHighlight,
-					visibility: "friends",
-					searchContent: highlight.rawHighlight,
-					importSource: "curius",
-					externalId: highlight.externalId,
-					importedAt: now,
-					updatedAt: now,
-				});
-				highlightsInserted++;
-			}
-		}
-
-		return { bookmarksInserted, highlightsInserted };
+		await ctx.db.patch(userId, { curiusFirstSendShown: true });
 	},
 });
 
 /**
- * Bulk-upsert mapping rows for Curius users the importer encounters (own
- * following list + authors of bridged highlights). Preserves `glossUserId`
- * when it's already set — the mapping being pointed at a Gloss user is a
- * stronger claim than "this Curius user exists" and must not be clobbered
- * by a subsequent import from a different Gloss user who just knows of them.
+ * Remove just the copy on Curius of something Gloss put there: a highlight, a
+ * bookmark, or the page that a deleted item left behind (`leftOnCurius`).
+ *
+ * A page has to be without highlights there. It stays if the user has added
+ * something to it on Curius, and `createdByGloss` then turns false. For a
+ * highlight, `leftOnCurius` says whether its page is now left over.
  */
-const mappingInputValidator = v.object({
-	curiusUserId: v.string(),
-	curiusUsername: v.string(),
-	firstName: v.string(),
-	lastName: v.string(),
-});
-
-export const upsertMappings = mutation({
-	args: { mappings: v.array(mappingInputValidator) },
-	handler: async (ctx, args) => {
-		await requireAuth(ctx);
-		// Extension-side dedup should keep this array tight, but we also
-		// dedup within the mutation as a belt-and-braces measure — the
-		// mapping table has a non-unique index and duplicate inserts would
-		// produce duplicate rows.
-		const seen = new Map<string, (typeof args.mappings)[number]>();
-		for (const m of args.mappings) {
-			seen.set(m.curiusUserId, m);
+export const removeCopy = mutation({
+	args: {
+		highlightId: v.optional(v.id("highlights")),
+		bookmarkId: v.optional(v.id("bookmarks")),
+		urlHash: v.optional(v.string()),
+	},
+	handler: async (ctx, { highlightId, bookmarkId, urlHash }) => {
+		const { userId } = await requireAuth(ctx);
+		if (highlightId) {
+			const h = await ctx.db.get(highlightId);
+			const isOwn = h?.userId === userId;
+			if (!isOwn || (await removeHighlightCopy(ctx, h)) === "refused") {
+				throw new ConvexError("Gloss can't remove this from Curius.");
+			}
+			await ctx.db.patch(h._id, { toCurius: false });
+			return { leftOnCurius: await findLeftover(ctx, userId, h.urlHash) };
 		}
 
-		const now = Date.now();
-		for (const m of seen.values()) {
-			const existing = await ctx.db
-				.query("curiusUserMappings")
-				.withIndex("by_curiusUserId", (q) =>
-					q.eq("curiusUserId", m.curiusUserId)
-				)
-				.first();
+		const b = bookmarkId && (await ctx.db.get(bookmarkId));
+		let result: Awaited<ReturnType<typeof removeBookmarkCopy>> = "refused";
+		if (b && b.userId === userId) result = await removeBookmarkCopy(ctx, b);
+		else if (!bookmarkId && urlHash) {
+			result = await removePage(ctx, userId, urlHash);
+		}
+		if (result === "has_highlights") {
+			throw new ConvexError("Remove its highlights from Curius first.");
+		}
+		if (result === "refused") {
+			throw new ConvexError("Gloss can't remove this from Curius.");
+		}
+		if (b) await ctx.db.patch(b._id, { toCurius: false });
+		return { leftOnCurius: null };
+	},
+});
 
-			if (existing) {
-				// Preserve an already-known glossUserId; refresh display fields.
-				await ctx.db.patch(existing._id, {
-					curiusUsername: m.curiusUsername,
-					firstName: m.firstName,
-					lastName: m.lastName,
-					updatedAt: now,
+/** Send, or leave in Gloss, the saves that waited too long to go by themselves. */
+export const resolveHeld = mutation({
+	args: { send: v.boolean() },
+	handler: async (ctx, { send }) => {
+		const { userId } = await requireConnection(ctx);
+		if (send && !(await sendsNewSaves(ctx, userId))) {
+			throw new ConvexError("Saving to Curius is off.");
+		}
+		const now = Date.now();
+		const timings = await getTimings(ctx, userId);
+		const queue = await ctx.db
+			.query("curiusOutbox")
+			.withIndex("by_userId", (q) => q.eq("userId", userId))
+			.take(1000);
+		for (const job of queue.filter((j) => isHeld(j, now, timings))) {
+			if (send) {
+				await ctx.db.patch(job._id, {
+					queuedAt: now,
+					nextAttemptAt: now,
+					attempts: 0,
+					rejections: 0,
 				});
 			} else {
-				await ctx.db.insert("curiusUserMappings", {
-					curiusUserId: m.curiusUserId,
-					curiusUsername: m.curiusUsername,
-					firstName: m.firstName,
-					lastName: m.lastName,
-					updatedAt: now,
-				});
+				await dropJob(ctx, job);
 			}
 		}
-	},
-});
-
-// ============================================================================
-// Dashboard feed bridge (Convex action + internal helpers)
-// ============================================================================
-
-/**
- * How long the dashboard feed cache is trusted before the action hits Curius
- * again. Short enough that re-sync feels responsive; long enough that
- * repeated dashboard loads across tabs share a single API hit.
- */
-const FEED_CACHE_TTL_MS = 5 * 60 * 1000;
-
-export const getCredentialsInternal = internalQuery({
-	args: { userId: v.id("users") },
-	handler: async (ctx, args) => {
-		const row = await ctx.db
-			.query("curiusCredentials")
-			.withIndex("by_userId", (q) => q.eq("userId", args.userId))
-			.first();
-		if (!row) return null;
-		return { token: row.token, curiusUserId: row.curiusUserId };
-	},
-});
-
-export const readFeedCacheInternal = internalQuery({
-	args: {
-		userId: v.id("users"),
-		kind: v.union(v.literal("highlights"), v.literal("bookmarks")),
-	},
-	handler: async (ctx, args) => {
-		const row = await ctx.db
-			.query("curiusActivityCache")
-			.withIndex("by_userId_kind", (q) =>
-				q.eq("userId", args.userId).eq("kind", args.kind)
-			)
-			.first();
-		if (!row) return null;
-		return { payload: row.payload, fetchedAt: row.fetchedAt };
-	},
-});
-
-export const writeFeedCacheInternal = internalMutation({
-	args: {
-		userId: v.id("users"),
-		kind: v.union(v.literal("highlights"), v.literal("bookmarks")),
-		payload: v.any(),
-	},
-	handler: async (ctx, args) => {
-		const existing = await ctx.db
-			.query("curiusActivityCache")
-			.withIndex("by_userId_kind", (q) =>
-				q.eq("userId", args.userId).eq("kind", args.kind)
-			)
-			.first();
-		const now = Date.now();
-		if (existing) {
-			await ctx.db.patch(existing._id, {
-				payload: args.payload,
-				fetchedAt: now,
-			});
-		} else {
-			await ctx.db.insert("curiusActivityCache", {
-				userId: args.userId,
-				kind: args.kind,
-				payload: args.payload,
-				fetchedAt: now,
-			});
+		if (send) {
+			await ctx.scheduler.runAfter(0, internal.curiusWorker.drain, { userId });
 		}
 	},
 });
 
+// ─── Friends on Curius ──────────────────────────────
+
+const friendItem = v.object({
+	kind: v.union(v.literal("highlight"), v.literal("bookmark")),
+	externalId: v.string(),
+	url: v.string(),
+	title: v.optional(v.string()),
+	text: v.optional(v.string()),
+	contextBefore: v.optional(v.string()),
+	authorId: v.string(),
+	authorHandle: v.optional(v.string()),
+	authorName: v.string(),
+	createdAt: v.number(),
+});
+const followedPerson = v.object({
+	id: v.string(),
+	name: v.string(),
+	handle: v.string(),
+});
+
+/** Most of the followed people's highlights returned for a bucket. */
+const MAX_PER_BUCKET = 500;
+
 /**
- * Returns the authenticated user's id, matching `requireAuth` semantics but
- * callable from an action context where `ctx.db` isn't available.
+ * As kept in `curiusActivityCache`, ready to be matched to a page. Caches from
+ * before that have no hashes until their next refresh.
  */
-async function requireActionUser(ctx: {
-	auth: { getUserIdentity: () => Promise<{ subject?: string } | null> };
-	runQuery: (
-		// biome-ignore lint/suspicious/noExplicitAny: narrowest possible
-		query: any,
-		// biome-ignore lint/suspicious/noExplicitAny: narrowest possible
-		args: any
-	) => Promise<unknown>;
-}): Promise<Id<"users">> {
-	const identity = await ctx.auth.getUserIdentity();
-	if (!identity?.subject) {
-		throw new Error("Authentication required");
-	}
-	// Use the existing internal query pattern other code relies on. Unlike
-	// `requireAuth`, we can't read the users table directly from an action.
-	const user = (await ctx.runQuery(api.users.getMe, {})) as {
-		_id: Id<"users">;
-	} | null;
-	if (!user) {
-		throw new Error("Authentication required");
-	}
-	return user._id;
+type StoredFriendItem = Infer<typeof friendItem> & { urlHash?: string };
+
+function findCached(
+	ctx: QueryCtx,
+	userId: Id<"users">,
+	kind: "feed" | "following"
+) {
+	return ctx.db
+		.query("curiusActivityCache")
+		.withIndex("by_userId_kind", (q) => q.eq("userId", userId).eq("kind", kind))
+		.first();
 }
 
-/**
- * Pull recent friend activity from the authenticated user's Curius account,
- * filter to the requested kind (highlights or bookmarks), hydrate authors
- * against `curiusUserMappings` so migrated friends get a Gloss user id, and
- * reshape to match the dashboard's existing feed item structure.
- *
- * Cache is per (user, kind) with a 5-min TTL. Returns an empty list for
- * non-connected users and on any Curius error — the bridge must never break
- * the dashboard.
- *
- * The `shapeFeedFromLibrary` / `collectAuthorCuriusIds` helpers in
- * `./lib/curiusFeed` hold the actual transformation logic; this action is
- * the thin wrapper that does I/O and caching around them.
- */
-export const getFriendFeed = action({
+/** Replace a user's copy of whom they follow on Curius and what those saved. */
+export const storeFriends = internalMutation({
 	args: {
-		kind: v.union(v.literal("highlights"), v.literal("bookmarks")),
-		limit: v.optional(v.number()),
+		userId: v.id("users"),
+		items: v.array(friendItem),
+		people: v.array(followedPerson),
 	},
-	handler: async (ctx, args): Promise<{ items: BridgeFeedItem[] }> => {
-		const userId = await requireActionUser(ctx);
-		const limit = args.limit ?? 20;
-
-		const cached = (await ctx.runQuery(internal.curius.readFeedCacheInternal, {
-			userId,
-			kind: args.kind,
-		})) as { payload: BridgeFeedItem[]; fetchedAt: number } | null;
-
-		if (cached && Date.now() - cached.fetchedAt < FEED_CACHE_TTL_MS) {
-			return { items: cached.payload.slice(0, limit) };
-		}
-
-		const creds = (await ctx.runQuery(internal.curius.getCredentialsInternal, {
-			userId,
-		})) as { token: string; curiusUserId?: string } | null;
-
-		if (!creds?.token) {
-			return { items: [] };
-		}
-
-		const client = new CuriusClient({ token: creds.token, timeout: 15_000 });
-		let library: Awaited<ReturnType<typeof client.getLibrary>>;
-		try {
-			library = await client.getLibrary({ page: 0 });
-		} catch (error) {
-			if (error instanceof CuriusAuthError) {
-				// Token no longer valid — serve stale cache if we have one, else
-				// nothing. The extension owns the reconnect flow; this path just
-				// avoids breaking the dashboard.
-				if (cached) return { items: cached.payload.slice(0, limit) };
-				return { items: [] };
+	handler: async (ctx, { userId, items, people }) => {
+		// They may have disconnected while this was being read.
+		if (!(await findConnection(ctx, userId))) return;
+		const now = Date.now();
+		const readable = items
+			.filter((i) => i.url.length <= LIMITS.url && safeProfileUrl(i.url))
+			.toSorted((a, b) => b.createdAt - a.createdAt);
+		const payloads = {
+			feed: await Promise.all(
+				readable.map(async (i): Promise<StoredFriendItem> => ({
+					...i,
+					urlHash: await hashPage(i.url),
+					url: normalizeUrl(i.url),
+					title: truncate(i.title, LIMITS.title),
+					text: truncate(i.text, 2000),
+					contextBefore: truncate(i.contextBefore, LIMITS.selectorContext),
+					authorName: i.authorName.slice(0, MAX_LABEL),
+					createdAt: importedDate(i.createdAt, now),
+				}))
+			),
+			following: people
+				.slice(0, 2000)
+				.map((p) => ({ ...p, name: p.name.slice(0, MAX_LABEL) })),
+		};
+		for (const kind of ["feed", "following"] as const) {
+			const row = await findCached(ctx, userId, kind);
+			const fields = { payload: payloads[kind], fetchedAt: now };
+			if (row) await ctx.db.patch(row._id, fields);
+			else {
+				await ctx.db.insert("curiusActivityCache", { userId, kind, ...fields });
 			}
-			console.warn("[Curius feed] upstream error:", error);
-			if (cached) return { items: cached.payload.slice(0, limit) };
-			return { items: [] };
 		}
+	},
+});
 
-		const curiusUserIds = collectAuthorCuriusIds(library, args.kind);
-		const mappings = (await ctx.runQuery(api.curius.getMappingsByCuriusIds, {
-			curiusUserIds,
-		})) as Record<string, FeedMapping>;
-
-		const items: BridgeFeedItem[] = shapeFeedFromLibrary(
-			library,
-			args.kind,
-			mappings,
-			limit
-		);
-
-		await ctx.runMutation(internal.curius.writeFeedCacheInternal, {
+/**
+ * Ask for friends' latest saves. Call it when a surface that shows them opens;
+ * it does nothing if the copy is recent.
+ */
+export const refreshFriends = mutation({
+	args: {},
+	handler: async (ctx) => {
+		const { userId } = await requireAuth(ctx);
+		const row = await findConnection(ctx, userId);
+		if (!row) return;
+		const now = Date.now();
+		const isStale = now - (row.feedRequestedAt ?? 0) > FRIENDS_STALE_MS;
+		const { reads } = await getControlFor(ctx, userId);
+		if (!isStale || reads === "paused" || (await isBlocked(ctx, row))) {
+			// Recorded to know who is active, for which once an hour is enough.
+			if (now - (row.feedSeenAt ?? 0) > 60 * MINUTE) {
+				await ctx.db.patch(row._id, { feedSeenAt: now });
+			}
+			return;
+		}
+		await ctx.db.patch(row._id, { feedSeenAt: now, feedRequestedAt: now });
+		await ctx.scheduler.runAfter(0, internal.curiusWorker.refreshFriends, {
 			userId,
-			kind: args.kind,
-			payload: items,
 		});
+	},
+});
 
-		return { items };
+/** What the people the user follows on Curius saved lately. */
+export const friendFeed = query({
+	args: {},
+	handler: async (ctx) => {
+		const auth = await getAuthenticatedUser(ctx);
+		const row = auth && (await findCached(ctx, auth.userId, "feed"));
+		return {
+			items: (row?.payload ?? []) as Infer<typeof friendItem>[],
+			fetchedAt: row?.fetchedAt ?? null,
+		};
+	},
+});
+
+/**
+ * The same people's recent highlights on one page. Matched against the copy
+ * Gloss already has, so Curius never learns what someone is reading.
+ */
+export const pageHighlights = query({
+	args: { urlHashPrefix: v.string() },
+	handler: async (ctx, args) => {
+		const prefix = parseBucket(args.urlHashPrefix);
+		const auth = await getAuthenticatedUser(ctx);
+		const row = auth && (await findCached(ctx, auth.userId, "feed"));
+		const items = (row?.payload ?? []) as StoredFriendItem[];
+		const found = items.flatMap((item) =>
+			item.urlHash?.startsWith(prefix) && item.text
+				? [
+						{
+							urlHash: item.urlHash,
+							externalId: item.externalId,
+							text: item.text,
+							contextBefore: item.contextBefore,
+							author: {
+								id: item.authorId,
+								name: item.authorName,
+								handle: item.authorHandle,
+							},
+						},
+					]
+				: []
+		);
+		return {
+			items: found.slice(0, MAX_PER_BUCKET),
+			truncated: found.length > MAX_PER_BUCKET,
+		};
+	},
+});
+
+/** The Gloss user behind a Curius account, if the viewer may know them. */
+async function findGlossUser(
+	ctx: QueryCtx,
+	viewerId: Id<"users">,
+	curiusUserId: string
+) {
+	const ownerId = await findCuriusOwner(ctx, curiusUserId);
+	const user = ownerId && (await ctx.db.get(ownerId));
+	if (!user || user.banned || user._id === viewerId) return null;
+	if ((await canViewProfile(ctx, viewerId, user)) === "none") return null;
+	return publicUser(user);
+}
+
+/** Whom the user follows on Curius. Null until that has been read. */
+export const following = query({
+	args: {},
+	handler: async (ctx) => {
+		const auth = await getAuthenticatedUser(ctx);
+		const row = auth && (await findCached(ctx, auth.userId, "following"));
+		if (!row) return null;
+		const people = row.payload as Infer<typeof followedPerson>[];
+		return {
+			people: await Promise.all(
+				people.map(async (person) => ({
+					...person,
+					glossUser: await findGlossUser(ctx, auth.userId, person.id),
+				}))
+			),
+		};
+	},
+});
+
+/**
+ * Note that a Curius person is a given Gloss user, for the caller's own view.
+ * The other user isn't told, and nothing about them is unlocked. A null
+ * `userId` removes the note.
+ */
+export const linkPerson = mutation({
+	args: {
+		curiusPersonId: v.string(),
+		userId: v.union(v.id("users"), v.null()),
+	},
+	handler: async (ctx, args) => {
+		const { userId: ownerId } = await requireConnection(ctx);
+		const curiusPersonId = args.curiusPersonId.slice(0, MAX_LABEL);
+		if (args.userId) {
+			// The same answer whether they're hidden or don't exist.
+			const target = await ctx.db.get(args.userId);
+			if (!target || (await canViewProfile(ctx, ownerId, target)) === "none") {
+				throw new ConvexError("User not found");
+			}
+		}
+		const existing = await ctx.db
+			.query("curiusPersonLinks")
+			.withIndex("by_ownerId_curiusPersonId", (q) =>
+				q.eq("ownerId", ownerId).eq("curiusPersonId", curiusPersonId)
+			)
+			.first();
+		if (existing) await ctx.db.delete(existing._id);
+		if (args.userId) {
+			await ctx.db.insert("curiusPersonLinks", {
+				ownerId,
+				curiusPersonId,
+				userId: args.userId,
+			});
+		}
+	},
+});
+
+/** The caller's own notes of who is who. */
+export const personLinks = query({
+	args: {},
+	handler: async (ctx) => {
+		const auth = await getAuthenticatedUser(ctx);
+		if (!auth) return [];
+		const links = await ctx.db
+			.query("curiusPersonLinks")
+			.withIndex("by_ownerId_curiusPersonId", (q) =>
+				q.eq("ownerId", auth.userId)
+			)
+			.take(1000);
+		return links.map(({ curiusPersonId, userId }) => ({
+			curiusPersonId,
+			userId,
+		}));
+	},
+});
+
+/** Delete friends' saves that haven't been refreshed for long. Runs daily. */
+export const deleteStaleFriends = internalMutation({
+	args: {},
+	handler: async (ctx) => {
+		const stale = await ctx.db
+			.query("curiusActivityCache")
+			.withIndex("by_fetchedAt", (q) =>
+				q.lt("fetchedAt", Date.now() - FRIENDS_TTL_MS)
+			)
+			.take(500);
+		for (const row of stale) await ctx.db.delete(row._id);
 	},
 });

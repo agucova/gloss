@@ -10,6 +10,7 @@ export type ProfileAccess = "full" | "none";
  *
  * Rules:
  *   - own profile → full
+ *   - target is banned → none
  *   - target.profileVisibility === "public" (default) → full
  *   - target.profileVisibility === "friends" AND viewer is friend → full
  *   - otherwise → none
@@ -22,6 +23,7 @@ export async function canViewProfile(
 	target: Doc<"users">
 ): Promise<ProfileAccess> {
 	if (viewerUserId && viewerUserId === target._id) return "full";
+	if (target.banned) return "none";
 
 	const visibility = target.profileVisibility ?? "public";
 

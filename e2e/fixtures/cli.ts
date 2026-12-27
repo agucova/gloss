@@ -17,13 +17,12 @@ import { join, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 
+import { CONVEX_SITE_URL } from "./backend";
+
 const thisDir = fileURLToPath(new URL(".", import.meta.url));
 const REPO_ROOT = resolve(thisDir, "..", "..");
 export const CLI_PATH = join(REPO_ROOT, "packages", "cli", "dist", "cli.js");
 export const MCP_PATH = join(REPO_ROOT, "packages", "cli", "dist", "mcp.js");
-
-export const CONVEX_SITE_URL =
-	process.env.VITE_CONVEX_SITE_URL ?? "https://glorious-toad-644.convex.site";
 
 export interface CliHandle {
 	proc: ChildProcess;
@@ -189,7 +188,7 @@ export function readConfigFrom(configDir: string): {
 }
 
 /**
- * Mint a real API key for a seed user via the dev-gated internal mutation.
+ * Mint a real API key for a user via the dev-gated internal mutation.
  *
  * Requires:
  * - `bunx convex dev` running locally, OR a CI preview deployed

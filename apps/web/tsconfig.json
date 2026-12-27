@@ -4,7 +4,6 @@
 		"lib": ["ESNext", "DOM", "DOM.Iterable"],
 		"jsx": "react-jsx",
 		"rootDirs": ["."],
-		"baseUrl": ".",
 		"paths": {
 			"@/*": ["./src/*"],
 			"@convex/*": ["../../convex/*"]

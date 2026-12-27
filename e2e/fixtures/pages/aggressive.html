@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<title>Aggressive styles</title>
+		<style>
+			* {
+				font:
+					700 30px/1 Impact,
+					sans-serif !important;
+				letter-spacing: 4px !important;
+				text-transform: uppercase !important;
+				transition: all 2s !important;
+			}
+			div,
+			html > :not(head, body) {
+				display: none !important;
+				position: static !important;
+				opacity: 0.2 !important;
+				transform: scale(3) !important;
+				filter: blur(4px) !important;
+			}
+			button {
+				display: none !important;
+			}
+			::selection {
+				background: transparent;
+			}
+			header {
+				position: fixed;
+				inset: 0 0 auto;
+				height: 60px;
+				background: black;
+				z-index: 2147483647;
+			}
+			main {
+				padding-top: 100px;
+			}
+		</style>
+	</head>
+	<body>
+		<header></header>
+		<main>
+			<p>Loud text that is still worth marking.</p>
+		</main>
+		<script>
+			// Shortcuts and handlers that would interfere with typing a note.
+			window.shortcuts = [];
+			document.addEventListener("keydown", (event) => {
+				window.shortcuts.push(event.key);
+				event.preventDefault();
+			});
+			document.addEventListener("click", (event) => event.stopPropagation());
+		</script>
+	</body>
+</html>

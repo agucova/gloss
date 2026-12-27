@@ -7,11 +7,12 @@ import {
 	OctagonXIcon,
 	TriangleAlertIcon,
 } from "lucide-react";
-import { useTheme } from "next-themes";
 import { Toaster as Sonner } from "sonner";
 
+import { useTheme } from "@/components/theme-provider";
+
 const Toaster = ({ ...props }: ToasterProps) => {
-	const { theme = "system" } = useTheme();
+	const { resolvedTheme } = useTheme();
 
 	return (
 		<Sonner
@@ -25,13 +26,13 @@ const Toaster = ({ ...props }: ToasterProps) => {
 			}}
 			style={
 				{
-					"--normal-bg": "var(--popover)",
-					"--normal-text": "var(--popover-foreground)",
-					"--normal-border": "var(--border)",
-					"--border-radius": "var(--radius)",
+					"--normal-bg": "var(--lift)",
+					"--normal-text": "var(--ink)",
+					"--normal-border": "var(--edge)",
+					"--border-radius": "8px",
 				} as React.CSSProperties
 			}
-			theme={theme as ToasterProps["theme"]}
+			theme={resolvedTheme}
 			toastOptions={{
 				classNames: {
 					toast: "cn-toast",

@@ -1,5 +1,5 @@
 /**
- * Storage utilities for domain-level settings (indicator corner, disabled domains).
+ * Preferences for the in-page UI, synced with the browser profile.
  */
 
 export type IndicatorCorner =
@@ -10,52 +10,50 @@ export type IndicatorCorner =
 
 const INDICATOR_CORNER_KEY = "glossIndicatorCorner";
 const DISABLED_DOMAINS_KEY = "glossDisabledDomains";
-const DEFAULT_CORNER: IndicatorCorner = "top-right";
-const WWW_PREFIX = /^www\./;
+
+export function siteName(): string {
+	return location.hostname.replace(/^www\./, "");
+}
 
 export async function loadIndicatorCorner(): Promise<IndicatorCorner> {
-	try {
-		const result = await browser.storage.sync.get(INDICATOR_CORNER_KEY);
-		return (result[INDICATOR_CORNER_KEY] as IndicatorCorner) || DEFAULT_CORNER;
-	} catch {
-		return DEFAULT_CORNER;
-	}
+	const stored = await browser.storage.sync.get(INDICATOR_CORNER_KEY);
+	return (
+		(stored[INDICATOR_CORNER_KEY] as IndicatorCorner | undefined) ?? "top-right"
+	);
 }
 
 export async function saveIndicatorCorner(
 	corner: IndicatorCorner
 ): Promise<void> {
-	try {
-		await browser.storage.sync.set({ [INDICATOR_CORNER_KEY]: corner });
-	} catch (error) {
-		console.error("[Gloss] Failed to save indicator corner:", error);
-	}
+	await browser.storage.sync.set({ [INDICATOR_CORNER_KEY]: corner });
 }
 
 export async function loadDisabledDomains(): Promise<string[]> {
-	try {
-		const result = await browser.storage.sync.get(DISABLED_DOMAINS_KEY);
-		return (result[DISABLED_DOMAINS_KEY] as string[]) || [];
-	} catch {
-		return [];
-	}
+	const stored = await browser.storage.sync.get(DISABLED_DOMAINS_KEY);
+	return (stored[DISABLED_DOMAINS_KEY] as string[] | undefined) ?? [];
+}
+
+export async function isSiteEnabled(): Promise<boolean> {
+	return !(await loadDisabledDomains()).includes(siteName());
 }
 
 export async function saveDisabledDomains(domains: string[]): Promise<void> {
 	await browser.storage.sync.set({ [DISABLED_DOMAINS_KEY]: domains });
 }
 
-export async function isDomainDisabled(): Promise<boolean> {
-	const domain = location.hostname.replace(WWW_PREFIX, "");
-	const domains = await loadDisabledDomains();
-	return domains.includes(domain);
+export async function disableSite(): Promise<void> {
+	const domains = new Set(await loadDisabledDomains());
+	await saveDisabledDomains([...domains.add(siteName())]);
 }
 
-export async function disableCurrentDomain(): Promise<void> {
-	const domain = location.hostname.replace(WWW_PREFIX, "");
-	const domains = await loadDisabledDomains();
-	if (!domains.includes(domain)) {
-		domains.push(domain);
-		await saveDisabledDomains(domains);
-	}
+/** Run `callback` when Gloss is turned on or off for this site anywhere. */
+export function onSiteEnabledChange(
+	callback: (enabled: boolean) => void
+): () => void {
+	const listener = async (changes: Record<string, unknown>, area: string) => {
+		if (area !== "sync" || !(DISABLED_DOMAINS_KEY in changes)) return;
+		callback(await isSiteEnabled());
+	};
+	browser.storage.onChanged.addListener(listener);
+	return () => browser.storage.onChanged.removeListener(listener);
 }

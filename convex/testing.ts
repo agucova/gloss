@@ -6,6 +6,8 @@ import { v } from "convex/values";
 
 import { components } from "./_generated/api";
 import { internalMutation, internalQuery } from "./_generated/server";
+import { closeAccount } from "./lib/account";
+import { isDevDeployment, isTestEmail } from "./lib/testUsers";
 
 /**
  * Check if a seed user exists by email.
@@ -70,6 +72,12 @@ export const wipeAll = internalMutation({
 			"cliAuthPending",
 			"curiusCredentials",
 			"curiusUserMappings",
+			"curiusActivityCache",
+			"curiusSessions",
+			"curiusOutbox",
+			"curiusPersonLinks",
+			"curiusFakes",
+			"userStats",
 			"users",
 		] as const;
 		for (const table of appTables) {
@@ -137,5 +145,91 @@ export const setVisibility = internalMutation({
 			updatedAt: Date.now(),
 		});
 		return { success: true };
+	},
+});
+
+function assertDevDeployment() {
+	if (!isDevDeployment()) {
+		throw new Error("Disabled on this deployment (ALLOW_DEV_MINT not set)");
+	}
+}
+
+/**
+ * Finish a user made by POST /api/_dev/create-user. Skips `setUsername`'s
+ * rules and rate limit, which would get in the way of parallel test runs.
+ */
+export const setE2eUsername = internalMutation({
+	args: {
+		email: v.string(),
+		username: v.optional(v.string()),
+		image: v.optional(v.string()),
+	},
+	handler: async (ctx, args) => {
+		assertDevDeployment();
+		const user = await ctx.db
+			.query("users")
+			.withIndex("by_email", (q) => q.eq("email", args.email))
+			.first();
+		if (!user) throw new Error(`No user with email ${args.email}`);
+		if (args.image) await ctx.db.patch(user._id, { image: args.image });
+		const { username } = args;
+		if (!username) return { userId: user._id };
+		const holder = await ctx.db
+			.query("users")
+			.withIndex("by_username", (q) => q.eq("username", username))
+			.first();
+		if (holder && holder._id !== user._id) {
+			throw new Error(`Username ${username} is taken`);
+		}
+		await ctx.db.patch(user._id, { username });
+		return { userId: user._id };
+	},
+});
+
+/** Sign a user out everywhere, as if their sessions had expired. */
+export const endSessions = internalMutation({
+	args: { email: v.string() },
+	handler: async (ctx, args) => {
+		assertDevDeployment();
+		const user = await ctx.db
+			.query("users")
+			.withIndex("by_email", (q) => q.eq("email", args.email))
+			.first();
+		if (!user) throw new Error(`No user with email ${args.email}`);
+		await ctx.runMutation(components.betterAuth.adapter.deleteMany, {
+			input: {
+				model: "session",
+				where: [{ field: "userId", value: user.authId }],
+			},
+			paginationOpts: { numItems: 200, cursor: null },
+		});
+	},
+});
+
+/** Delete a test user and everything they own. */
+export const deleteE2eUser = internalMutation({
+	args: { email: v.string() },
+	handler: async (ctx, args) => {
+		assertDevDeployment();
+		if (!isTestEmail(args.email)) {
+			throw new Error("Only .test addresses can be deleted this way");
+		}
+		const user = await ctx.db
+			.query("users")
+			.withIndex("by_email", (q) => q.eq("email", args.email))
+			.first();
+		if (!user) return { deleted: false };
+		await ctx.runMutation(components.betterAuth.adapter.deleteMany, {
+			input: {
+				model: "session",
+				where: [{ field: "userId", value: user.authId }],
+			},
+			paginationOpts: { numItems: 200, cursor: null },
+		});
+		await ctx.runMutation(components.betterAuth.adapter.deleteOne, {
+			input: { model: "user", where: [{ field: "_id", value: user.authId }] },
+		});
+		await closeAccount(ctx, user);
+		return { deleted: true };
 	},
 });

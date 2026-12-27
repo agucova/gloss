@@ -1,44 +1,41 @@
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 
-import type { Doc, Id } from "./_generated/dataModel";
+import type { Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 
 import { mutation, query } from "./_generated/server";
 import { getAuthenticatedUser, requireAuth } from "./lib/auth";
+import { loadBanned, withoutBanned } from "./lib/banned";
 import { softDeleteComment } from "./lib/cascade";
+import { commentsOf, hydrateComment, oldestFirst } from "./lib/comments";
 import { areFriends, getFriendIds } from "./lib/friends";
-import { rateLimiter } from "./lib/ratelimit";
+import { keepHighlight } from "./lib/imports";
+import { assertMaxLength, LIMITS } from "./lib/limits";
+import { assertWithinLimit } from "./lib/ratelimit";
+import { findCreated, rememberCreated } from "./lib/retries";
+import { addUnread, updateUnread } from "./lib/unread";
 
-async function hydrateComment(
-	ctx: QueryCtx | MutationCtx,
-	comment: Doc<"comments">
-) {
-	const author = await ctx.db.get(comment.authorId);
-	const mentions = await ctx.db
-		.query("commentMentions")
-		.withIndex("by_commentId", (q) => q.eq("commentId", comment._id))
-		.collect();
-	const mentionedUsers = await Promise.all(
-		mentions.map(async (m) => {
-			const user = await ctx.db.get(m.mentionedUserId);
-			return user
-				? { _id: user._id, name: user.name, username: user.username }
-				: null;
-		})
-	);
+function assertContent(content: string) {
+	if (!content.trim()) throw new ConvexError("Comment is empty.");
+	assertMaxLength("Comment", content, LIMITS.comment);
+}
 
-	return {
-		...comment,
-		author: author
-			? {
-					_id: author._id,
-					name: author.name,
-					image: author.image,
-					username: author.username,
-				}
-			: null,
-		mentions: mentionedUsers.filter((m) => m !== null),
-	};
+/** Mentions are limited to the author and their friends. */
+async function insertMentions(
+	ctx: MutationCtx,
+	authorId: Id<"users">,
+	commentId: Id<"comments">,
+	mentionedUserIds: Id<"users">[]
+): Promise<Id<"users">[]> {
+	if (mentionedUserIds.length === 0) return [];
+	const allowed = new Set([authorId, ...(await getFriendIds(ctx, authorId))]);
+	const mentioned = [...new Set(mentionedUserIds)]
+		.filter((id) => allowed.has(id))
+		.slice(0, LIMITS.mentions);
+	for (const mentionedUserId of mentioned) {
+		await ctx.db.insert("commentMentions", { commentId, mentionedUserId });
+	}
+	return mentioned;
 }
 
 async function hydrateCommentById(
@@ -46,7 +43,7 @@ async function hydrateCommentById(
 	id: Id<"comments">
 ) {
 	const comment = await ctx.db.get(id);
-	if (!comment) throw new Error("Comment not found");
+	if (!comment) throw new ConvexError("Comment not found");
 	return hydrateComment(ctx, comment);
 }
 
@@ -57,7 +54,8 @@ export const getForHighlight = query({
 
 		// Check highlight visibility
 		const highlight = await ctx.db.get(args.highlightId);
-		if (!highlight) return [];
+		const banned = await loadBanned(ctx);
+		if (!highlight || banned.has(highlight.userId)) return [];
 
 		// Visibility check
 		if (highlight.visibility === "private") {
@@ -71,14 +69,12 @@ export const getForHighlight = query({
 				return [];
 		}
 
-		const comments = await ctx.db
-			.query("comments")
-			.withIndex("by_highlightId", (q) => q.eq("highlightId", args.highlightId))
-			.order("asc")
-			.collect();
-
-		const activeComments = comments.filter((c) => !c.deletedAt);
-		return Promise.all(activeComments.map((c) => hydrateComment(ctx, c)));
+		const comments = await commentsOf(ctx, args.highlightId).collect();
+		return Promise.all(
+			oldestFirst(withoutBanned(comments, banned)).map((c) =>
+				hydrateComment(ctx, c)
+			)
+		);
 	},
 });
 
@@ -88,41 +84,43 @@ export const create = mutation({
 		content: v.string(),
 		parentId: v.optional(v.id("comments")),
 		mentionedUserIds: v.optional(v.array(v.id("users"))),
+		/** A UUID made by the client, reused when it repeats this request. */
+		clientId: v.optional(v.string()),
 	},
 	handler: async (ctx, args) => {
 		const { userId } = await requireAuth(ctx);
 
-		await rateLimiter.limit(ctx, "commentCreate", {
-			key: userId,
-			throws: true,
-		});
+		const created = await findCreated(ctx, "comments", userId, args.clientId);
+		if (created) return hydrateComment(ctx, created);
+		await assertWithinLimit(ctx, "commentCreate", userId);
+
+		assertContent(args.content);
 
 		const highlight = await ctx.db.get(args.highlightId);
-		if (!highlight) throw new Error("Highlight not found");
+		if (!highlight || (await ctx.db.get(highlight.userId))?.banned) {
+			throw new ConvexError("Highlight not found");
+		}
 
 		// Authorization: can this user comment?
 		if (highlight.userId !== userId) {
 			if (highlight.visibility === "private")
-				throw new Error("Cannot comment on private highlight");
+				throw new ConvexError("Cannot comment on private highlight");
 			if (highlight.visibility === "friends") {
 				if (!(await areFriends(ctx, userId, highlight.userId)))
-					throw new Error("Cannot comment on this highlight");
+					throw new ConvexError("Cannot comment on this highlight");
 			}
 		}
 
 		// Validate parent comment
 		if (args.parentId) {
 			const parent = await ctx.db.get(args.parentId);
-			if (!parent || parent.highlightId !== args.highlightId)
-				throw new Error("Invalid parent comment");
+			if (
+				!parent ||
+				parent.deletedAt ||
+				parent.highlightId !== args.highlightId
+			)
+				throw new ConvexError("Invalid parent comment");
 		}
-
-		// Validate mentions (self + friends only)
-		const friendIds = await getFriendIds(ctx, userId);
-		const validMentionIds = new Set([userId, ...friendIds]);
-		const mentionedUserIds = (args.mentionedUserIds ?? []).filter((id) =>
-			validMentionIds.has(id)
-		);
 
 		const commentId = await ctx.db.insert("comments", {
 			highlightId: args.highlightId,
@@ -131,14 +129,17 @@ export const create = mutation({
 			content: args.content,
 			searchContent: args.content,
 		});
+		await keepHighlight(ctx, highlight);
 
-		// Insert mentions
-		for (const mentionedUserId of mentionedUserIds) {
-			await ctx.db.insert("commentMentions", {
-				commentId,
-				mentionedUserId,
-			});
-		}
+		const mentioned = await insertMentions(
+			ctx,
+			userId,
+			commentId,
+			args.mentionedUserIds ?? []
+		);
+		const comment = await ctx.db.get(commentId);
+		if (comment) await addUnread(ctx, comment, highlight, mentioned);
+		await rememberCreated(ctx, "comments", userId, args.clientId, commentId);
 
 		return hydrateCommentById(ctx, commentId);
 	},
@@ -152,16 +153,21 @@ export const update = mutation({
 	},
 	handler: async (ctx, args) => {
 		const { userId } = await requireAuth(ctx);
+		assertContent(args.content);
 		const comment = await ctx.db.get(args.id);
-		if (!comment) throw new Error("Comment not found");
+		if (!comment || comment.deletedAt)
+			throw new ConvexError("Comment not found");
 		if (comment.authorId !== userId)
-			throw new Error("Not authorized to edit this comment");
+			throw new ConvexError("Not authorized to edit this comment");
 
 		await ctx.db.patch(args.id, {
 			content: args.content,
 			searchContent: args.content,
 			updatedAt: Date.now(),
 		});
+		// Matters for an imported comment: undoing the import now keeps it.
+		const highlight = await ctx.db.get(comment.highlightId);
+		if (highlight) await keepHighlight(ctx, highlight);
 
 		// Re-sync mentions
 		if (args.mentionedUserIds !== undefined) {
@@ -173,15 +179,15 @@ export const update = mutation({
 				await ctx.db.delete(m._id);
 			}
 
-			const friendIds = await getFriendIds(ctx, userId);
-			const validMentionIds = new Set([userId, ...friendIds]);
-			for (const mentionedUserId of args.mentionedUserIds) {
-				if (validMentionIds.has(mentionedUserId)) {
-					await ctx.db.insert("commentMentions", {
-						commentId: args.id,
-						mentionedUserId,
-					});
-				}
+			const mentioned = await insertMentions(
+				ctx,
+				userId,
+				args.id,
+				args.mentionedUserIds
+			);
+			if (highlight) {
+				const before = existingMentions.map((m) => m.mentionedUserId);
+				await updateUnread(ctx, comment, highlight, before, mentioned);
 			}
 		}
 
@@ -194,12 +200,12 @@ export const remove = mutation({
 	handler: async (ctx, args) => {
 		const { userId } = await requireAuth(ctx);
 		const comment = await ctx.db.get(args.id);
-		if (!comment) throw new Error("Comment not found");
+		if (!comment) throw new ConvexError("Comment not found");
 
 		// Author or highlight owner can delete
 		const highlight = await ctx.db.get(comment.highlightId);
 		if (comment.authorId !== userId && highlight?.userId !== userId)
-			throw new Error("Not authorized to delete this comment");
+			throw new ConvexError("Not authorized to delete this comment");
 
 		await softDeleteComment(ctx, args.id);
 		return { success: true };

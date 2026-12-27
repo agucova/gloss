@@ -44,13 +44,13 @@ describe("extension-bridge", () => {
 	});
 
 	test("sendToExtension posts a gloss-web message with the right shape and requestId", async () => {
-		void sendToExtension({ type: "RUN_IMPORT" });
+		void sendToExtension({ type: "CURIUS_SEEN" });
 		expect(sentMessages).toHaveLength(1);
 		const { data, origin } = sentMessages[0]!;
 		expect(origin).toBe("http://localhost:3001");
 		expect(data).toMatchObject({
 			source: "gloss-web",
-			type: "RUN_IMPORT",
+			type: "CURIUS_SEEN",
 		});
 		expect(typeof (data as { requestId: string }).requestId).toBe("string");
 	});
@@ -80,8 +80,8 @@ describe("extension-bridge", () => {
 	});
 
 	test("mismatched requestId is ignored; the matching one still resolves", async () => {
-		const promiseA = sendToExtension({ type: "RUN_IMPORT" });
-		const promiseB = sendToExtension({ type: "TOKEN_REVOKED" });
+		const promiseA = sendToExtension({ type: "CURIUS_SEEN" });
+		const promiseB = sendToExtension({ type: "CURIUS_CANCEL" });
 
 		const idA = (sentMessages[0]!.data as { requestId: string }).requestId;
 		const idB = (sentMessages[1]!.data as { requestId: string }).requestId;
@@ -94,7 +94,7 @@ describe("extension-bridge", () => {
 				data: {
 					source: "gloss-ext",
 					requestId: idB,
-					type: "TOKEN_REVOKED",
+					type: "CURIUS_CANCEL",
 					result: "bee",
 				},
 			})
@@ -108,7 +108,7 @@ describe("extension-bridge", () => {
 				data: {
 					source: "gloss-ext",
 					requestId: idA,
-					type: "RUN_IMPORT",
+					type: "CURIUS_SEEN",
 					result: "aye",
 				},
 			})

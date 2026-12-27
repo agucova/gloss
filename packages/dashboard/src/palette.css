@@ -1,0 +1,85 @@
+/*
+ * Every color in Gloss, for the web app, the extension's own pages, and the UI
+ * inside other people's pages. See docs/design-system.md.
+ *
+ * `#gloss-container` is the root of that UI, inside a shadow root where `:root`
+ * matches nothing.
+ */
+
+:root,
+#gloss-container {
+	--bg: #faf8f2;
+	--lift: #fffefa;
+	--wash: #f0ece1;
+	--ink: #29251f;
+	--soft: #696157;
+	--act: #7a4b00;
+	--on-act: #ffffff;
+	--press: #29251f;
+	--on-press: #fffefa;
+	--own: #ffe27a;
+	--on-own: #211c0c;
+	--bad: #b3261e;
+	--field: #8f8676;
+	--edge: #c9c1b0;
+	--rule: #e3ddcf;
+
+	--person-0: #c2410c; /* orange */
+	--person-1: #1d5fc2; /* blue */
+	--person-2: #177a3d; /* green */
+	--person-3: #0b7285; /* teal */
+	--person-4: #b81d62; /* pink */
+	--person-5: #7a5a00; /* olive */
+	--person-6: #8427a8; /* purple */
+	--person-7: #4b6b12; /* moss */
+	--person-8: #5a4bc4; /* indigo */
+	--person-9: #8a4b2a; /* brown */
+	--person-you: #6b5a1c;
+
+	/* A person's color on web pages, which may be light or dark. */
+	--person-page-0: #c94e0c;
+	--person-page-1: #3077dc;
+	--person-page-2: #2a914b;
+	--person-page-3: #008aa3;
+	--person-page-4: #d03275;
+	--person-page-5: #967600;
+	--person-page-6: #a948c5;
+	--person-page-7: #678811;
+	--person-page-8: #7361e4;
+	--person-page-9: #9d6f48;
+
+	--ui: "Instrument Sans", system-ui, sans-serif;
+	--read: "Literata", Georgia, serif;
+	--shadow: 0 14px 34px -14px rgb(0 0 0 / 0.5);
+}
+
+.dark,
+#gloss-container.dark {
+	--bg: #1a1816;
+	--lift: #24211e;
+	--wash: #2b2824;
+	--ink: #ebe4d8;
+	--soft: #aca294;
+	--act: #ebc46a;
+	--on-act: #1a1816;
+	--press: #ebe4d8;
+	--on-press: #1a1816;
+	--own: #e6c85f;
+	--on-own: #211c0c;
+	--bad: #ff9d94;
+	--field: #7d7468;
+	--edge: #544d44;
+	--rule: #38332d;
+
+	--person-0: #ff9a66; /* orange */
+	--person-1: #85b2ff; /* blue */
+	--person-2: #72cf95; /* green */
+	--person-3: #5cc8dc; /* teal */
+	--person-4: #ff8fbd; /* pink */
+	--person-5: #dcb84a; /* olive */
+	--person-6: #d99bf2; /* purple */
+	--person-7: #aecf62; /* moss */
+	--person-8: #b0a5ff; /* indigo */
+	--person-9: #e0a583; /* brown */
+	--person-you: #e3c565;
+}

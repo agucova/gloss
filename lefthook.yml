@@ -16,4 +16,4 @@ pre-push:
   parallel: true
   jobs:
     - name: typecheck
-      run: bun run check-types:tsgo
+      run: bun run check-types

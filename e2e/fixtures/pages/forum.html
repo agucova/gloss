@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<title>A forum thread</title>
+		<style>
+			body {
+				margin: 0;
+				background: #15171a;
+				color: #d5d8dc;
+				font:
+					17px/1.55 Georgia,
+					serif;
+			}
+			nav {
+				position: sticky;
+				top: 0;
+				display: flex;
+				justify-content: space-between;
+				padding: 12px 16px;
+				background: #23262b;
+			}
+			.layout {
+				display: grid;
+				grid-template-columns: minmax(0, 1fr);
+				padding: 0 16px;
+			}
+			aside {
+				display: none;
+			}
+			@media (min-width: 900px) {
+				.layout {
+					grid-template-columns: 200px minmax(0, 620px) 200px;
+					gap: 40px;
+				}
+				aside {
+					position: sticky;
+					top: 60px;
+					display: block;
+					align-self: start;
+				}
+			}
+			pre {
+				overflow: visible;
+				width: 700px;
+			}
+		</style>
+	</head>
+	<body>
+		<nav><b>The forum</b><span>Search Library Log in</span></nav>
+		<div class="layout">
+			<aside>
+				<p>Contents</p>
+				<p>First part</p>
+				<p>Second part</p>
+			</aside>
+			<main>
+				<h1>On margins</h1>
+				<p>
+					A first opinion was that every margin is a promise to the reader. It
+					took some years for printers to agree on how wide one should be, and
+					by then most readers had filled theirs.
+				</p>
+				<p>
+					A second opinion came from the binder, who wanted room for the thread
+					and cared little for what anyone wrote there.
+				</p>
+				<pre>
+a line of code that is wider than the column it was written in, and sticks out</pre>
+				<p>
+					Someone else kept a list of every note they had found in a library
+					book. It ran to forty pages, and half of the notes were about other
+					notes.
+				</p>
+				<p>
+					The last word belongs to whoever sells the book next, because a pencil
+					mark lowers the price and a famous one raises it.
+				</p>
+			</main>
+			<aside>
+				<p>Related posts</p>
+				<p>On footnotes</p>
+				<p>On indexes</p>
+			</aside>
+		</div>
+	</body>
+</html>

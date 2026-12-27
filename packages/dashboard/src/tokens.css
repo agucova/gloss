@@ -1,0 +1,90 @@
+/*
+ * Gloss's colors, type and corners as Tailwind names, for the web app and the
+ * extension's own pages. Import after "tailwindcss".
+ */
+
+@import "./palette.css";
+@import "./components.css";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+	--font-sans: var(--ui);
+	--font-display: var(--read);
+
+	--color-bg: var(--bg);
+	--color-lift: var(--lift);
+	--color-wash: var(--wash);
+	--color-ink: var(--ink);
+	--color-soft: var(--soft);
+	--color-act: var(--act);
+	--color-on-act: var(--on-act);
+	--color-press: var(--press);
+	--color-on-press: var(--on-press);
+	--color-own: var(--own);
+	--color-on-own: var(--on-own);
+	--color-bad: var(--bad);
+	--color-field: var(--field);
+	--color-edge: var(--edge);
+	--color-rule: var(--rule);
+
+	/* Names from before the design system. New code uses the ones above. */
+	--color-background: var(--bg);
+	--color-foreground: var(--ink);
+	--color-card: var(--lift);
+	--color-card-foreground: var(--ink);
+	--color-popover: var(--lift);
+	--color-popover-foreground: var(--ink);
+	--color-primary: var(--press);
+	--color-primary-foreground: var(--on-press);
+	--color-secondary: var(--wash);
+	--color-secondary-foreground: var(--ink);
+	--color-muted: var(--wash);
+	--color-muted-foreground: var(--soft);
+	--color-accent: var(--wash);
+	--color-accent-foreground: var(--ink);
+	--color-destructive: var(--bad);
+	--color-border: var(--rule);
+	--color-input: var(--field);
+	--color-ring: var(--ink);
+
+	/* Controls, menus, panels. */
+	--radius-sm: 3px;
+	--radius-md: 4px;
+	--radius-lg: 6px;
+	--radius-xl: 10px;
+	--radius-2xl: 10px;
+}
+
+@theme {
+	/* Nothing is smaller than 13px. */
+	--text-xs: 0.8125rem;
+	--text-xs--line-height: 1.4;
+	--text-reading: 1.0625rem;
+	--text-reading--line-height: 1.62;
+	--text-body: 0.9375rem;
+	--text-body--line-height: 1.5;
+	--text-meta: 0.8125rem;
+	--text-meta--line-height: 1.4;
+}
+
+@layer base {
+	* {
+		border-color: var(--rule);
+	}
+	body {
+		margin: 0;
+		background: var(--bg);
+		color: var(--ink);
+		font-family: var(--ui);
+		-webkit-font-smoothing: antialiased;
+	}
+	h1 {
+		font-family: var(--read);
+		font-weight: 500;
+	}
+	:focus-visible {
+		outline: 2px solid var(--ink);
+		outline-offset: 2px;
+	}
+}

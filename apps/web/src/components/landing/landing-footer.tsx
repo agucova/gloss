@@ -1,33 +1,35 @@
 import { Link } from "@tanstack/react-router";
 
-import { Logo } from "@/components/logo";
+import { CONTACT_EMAIL, REPO_URL } from "@/lib/contact";
+
+const LINK =
+	"inline-flex min-h-6 items-center underline-offset-[3px] hover:text-ink hover:underline";
 
 export function LandingFooter() {
 	return (
-		<footer className="mt-20 flex w-full flex-col gap-6 border-t border-landing-rule px-6 pt-20 pb-12 text-landing-ink sm:flex-row sm:items-center sm:justify-between sm:gap-12 sm:px-16">
-			<div className="flex items-center gap-3.5">
-				<Logo variant="mark" className="h-5 w-5 text-landing-ink" />
-				<span className="text-sm font-medium text-landing-ink">Gloss</span>
-			</div>
-			<nav className="flex flex-wrap items-center gap-x-6 gap-y-3 text-[13px] text-landing-ink-muted sm:gap-x-8">
-				<Link to="/login" className="hover:text-landing-ink">
-					Log in
+		<footer className="mx-auto w-full max-w-page px-5 pb-12 md:px-7">
+			<nav
+				aria-label="About Gloss"
+				className="flex flex-wrap gap-x-6 gap-y-3 border-t border-rule pt-6 text-meta text-soft"
+			>
+				<Link className={LINK} to="/install">
+					Install
 				</Link>
-				<Link to="/privacy" className="hover:text-landing-ink">
+				<Link className={LINK} to="/privacy">
 					Privacy
 				</Link>
-				<Link to="/terms" className="hover:text-landing-ink">
+				<Link className={LINK} to="/terms">
 					Terms
 				</Link>
 				<a
-					href="https://github.com/agucova/gloss"
-					target="_blank"
+					className={LINK}
+					href={REPO_URL}
 					rel="noopener noreferrer"
-					className="hover:text-landing-ink"
+					target="_blank"
 				>
-					GitHub
+					Source code
 				</a>
-				<a href="mailto:hello@gloss.space" className="hover:text-landing-ink">
+				<a className={LINK} href={`mailto:${CONTACT_EMAIL}`}>
 					Contact
 				</a>
 			</nav>

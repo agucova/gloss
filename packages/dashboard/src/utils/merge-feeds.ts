@@ -1,48 +1,22 @@
-/**
- * Merge native Gloss feed items with Curius-bridged items. Native always
- * wins on dedup: if a bridge item has an `externalId` that already appears
- * on a native row (e.g., because the Gloss user imported that highlight),
- * the bridge copy is dropped. The native version anchors more reliably
- * (full range/position selector) and links to the friend's Gloss profile
- * when they've migrated.
- *
- * Items are interleaved by `_creationTime` descending, then capped at
- * `limit`.
- */
+import type { StreamItem } from "../types";
 
-export interface FeedItemLike {
-	_id: string;
-	_creationTime: number;
-	externalId?: string;
-	source?: "gloss" | "curius";
+/** Highlight and bookmark ids come from separate sequences in Curius. */
+function curiusKey(item: StreamItem): string | undefined {
+	return item.externalId ? `${item.kind}:${item.externalId}` : undefined;
 }
 
-export function mergeFeeds<T extends FeedItemLike>(
-	native: readonly T[] | undefined,
-	bridged: readonly T[] | undefined,
+/**
+ * Add what friends did on Curius to their Gloss activity, newest first. Once a
+ * friend imports their library both copies exist; the Gloss one is kept because
+ * it leads to a real profile.
+ */
+export function mergeFeeds(
+	native: readonly StreamItem[],
+	curius: readonly StreamItem[],
 	limit: number
-): T[] {
-	const nativeExternalIds = new Set<string>();
-	if (native) {
-		for (const item of native) {
-			if (item.externalId) nativeExternalIds.add(item.externalId);
-		}
-	}
-
-	const merged: T[] = [];
-	if (native) {
-		for (const item of native) {
-			merged.push(item);
-		}
-	}
-	if (bridged) {
-		for (const item of bridged) {
-			if (item.externalId && nativeExternalIds.has(item.externalId)) continue;
-			merged.push(item);
-		}
-	}
-
-	merged.sort((a, b) => b._creationTime - a._creationTime);
-	if (merged.length > limit) merged.length = limit;
-	return merged;
+): StreamItem[] {
+	const imported = new Set(native.map(curiusKey).filter(Boolean));
+	return [...native, ...curius.filter((c) => !imported.has(curiusKey(c)))]
+		.toSorted((a, b) => b.savedAt - a.savedAt)
+		.slice(0, limit);
 }

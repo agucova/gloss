@@ -27,7 +27,7 @@ Search across all your content:
 gloss search "machine learning"
 gloss search "react hooks" --type highlight --format json
 gloss search "arxiv papers" --domain arxiv.org --after 2024-01-01
-gloss search "reading list" --tag to-read --sortBy created
+gloss search "reading list" --tag to-read --sort-by created
 ```
 
 ### List Highlights
@@ -65,11 +65,7 @@ All commands support `--format` with these options:
 For LLM integration via MCP, run the MCP server:
 
 ```bash
-# Run the MCP server
-gloss-mcp
-
-# Or with npx
-npx @gloss-space/cli mcp
+gloss mcp
 ```
 
 Configure in Claude Desktop or other MCP clients:
@@ -79,7 +75,7 @@ Configure in Claude Desktop or other MCP clients:
 	"mcpServers": {
 		"gloss": {
 			"command": "npx",
-			"args": ["@gloss-space/cli", "mcp"],
+			"args": ["-y", "-p", "@gloss-space/cli", "gloss", "mcp"],
 			"env": { "GLOSS_API_KEY": "gloss_sk_..." }
 		}
 	}
@@ -89,4 +85,4 @@ Configure in Claude Desktop or other MCP clients:
 ## Environment Variables
 
 - `GLOSS_API_KEY` - API key for authentication (overrides config file)
-- `GLOSS_API_URL` - API server URL (default: https://api.gloss.space)
+- `GLOSS_API_URL` - API server URL (default: production)

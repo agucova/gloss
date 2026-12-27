@@ -1,74 +1,102 @@
-import { v } from "convex/values";
+import { paginationOptsValidator } from "convex/server";
+import { ConvexError, type Infer, v } from "convex/values";
 
-import type { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 
-import { internalQuery, mutation, query } from "./_generated/server";
+import {
+	internalQuery,
+	mutation,
+	type MutationCtx,
+	query,
+	type QueryCtx,
+} from "./_generated/server";
+import { pageTitle } from "./lib/audience";
 import { getAuthenticatedUser, requireAuth } from "./lib/auth";
 import { cascadeDeleteHighlight } from "./lib/cascade";
-import { getFriendIds } from "./lib/friends";
-import { rateLimiter } from "./lib/ratelimit";
-import { extractDomain, hashUrl, normalizeUrl } from "./lib/url";
-import { selectorValidator } from "./lib/validators";
+import { loadCommentsFor } from "./lib/comments";
+import {
+	loadSeenOnCurius,
+	presentItem,
+	sharedCuriusId,
+} from "./lib/curiusCopy";
+import {
+	findLeftover,
+	removeHighlightCopy,
+	sendsNewSaves,
+	syncHighlight,
+} from "./lib/curiusSync";
+import { publicUser } from "./lib/friends";
+import { findInBucket, findOnPage } from "./lib/highlightLookup";
+import { keepHighlight, keepPage } from "./lib/imports";
+import { assertMaxLength, LIMITS, truncate } from "./lib/limits";
+import { assertWithinLimit } from "./lib/ratelimit";
+import { savedTime } from "./lib/recency";
+import { findCreated, rememberCreated } from "./lib/retries";
+import { bumpCounts, isUntouchedImport } from "./lib/stats";
+import {
+	hashUrl,
+	highlightSearchContent,
+	parseBucket,
+	parseWebUrl,
+} from "./lib/url";
+import { selectorValidator, visibilityValidator } from "./lib/validators";
+
+const newestFirst = (highlights: Doc<"highlights">[]) =>
+	highlights.toSorted((a, b) => savedTime(b) - savedTime(a));
 
 /**
- * Get highlights for a URL, filtered by visibility and user display preferences.
+ * Highlights where someone is reading, by visibility and the viewer's display
+ * preference.
+ *
+ * With `urlHashPrefix`, everything in that bucket (see `parseBucket`) as
+ * `{ items, truncated }`, for the client to match on `urlHash`. Each item has
+ * its `comments`, since asking for them by highlight would give the page away;
+ * they are null when there are too many to send along. With `url`, as released
+ * extensions send it, a plain list for that page.
  */
 export const getByUrl = query({
-	args: { url: v.string() },
+	args: {
+		url: v.optional(v.string()),
+		urlHashPrefix: v.optional(v.string()),
+	},
 	handler: async (ctx, args) => {
-		const normalizedUrl = normalizeUrl(args.url);
-		const urlHash = await hashUrl(normalizedUrl);
-
-		// Fetch all highlights for this URL
-		const allHighlights = await ctx.db
-			.query("highlights")
-			.withIndex("by_urlHash", (q) => q.eq("urlHash", urlHash))
-			.order("desc")
-			.collect();
-
-		const auth = await getAuthenticatedUser(ctx);
-
-		if (!auth) {
-			// Unauthenticated: public only
-			const filtered = allHighlights.filter((h) => h.visibility === "public");
-			return hydrateHighlights(ctx, filtered);
+		const viewerId = (await getAuthenticatedUser(ctx))?.userId;
+		if (args.url !== undefined && args.urlHashPrefix === undefined) {
+			const onPage = await findOnPage(ctx, viewerId, args.url);
+			return hydrateHighlights(ctx, newestFirst(onPage), viewerId);
 		}
-
-		// Get user's display filter preference
-		const userDoc = await ctx.db.get(auth.userId);
-		const displayFilter = userDoc?.highlightDisplayFilter ?? "friends";
-
-		if (displayFilter === "me") {
-			const filtered = allHighlights.filter((h) => h.userId === auth.userId);
-			return hydrateHighlights(ctx, filtered);
-		}
-
-		const friendIds = await getFriendIds(ctx, auth.userId);
-		const friendIdSet = new Set<string>(friendIds);
-
-		if (displayFilter === "friends") {
-			const filtered = allHighlights.filter((h) => {
-				if (h.userId === auth.userId) return true;
-				if (
-					friendIdSet.has(h.userId) &&
-					(h.visibility === "public" || h.visibility === "friends")
-				)
-					return true;
-				return false;
-			});
-			return hydrateHighlights(ctx, filtered);
-		}
-
-		// "anyone" filter: public + own + friends' (friends visibility)
-		const filtered = allHighlights.filter((h) => {
-			if (h.visibility === "public") return true;
-			if (h.userId === auth.userId) return true;
-			if (friendIdSet.has(h.userId) && h.visibility === "friends") return true;
-			return false;
-		});
-		return hydrateHighlights(ctx, filtered);
+		const { found, truncated } = await findInBucket(
+			ctx,
+			viewerId,
+			parseBucket(args.urlHashPrefix)
+		);
+		const comments = await loadCommentsFor(
+			ctx,
+			found.map((h) => h._id)
+		);
+		const items = await hydrateHighlights(ctx, newestFirst(found), viewerId);
+		return {
+			items: items.map((h) => ({
+				...h,
+				comments: comments.get(h._id) ?? null,
+			})),
+			truncated,
+		};
 	},
 });
+
+function assertSelector(selector: Infer<typeof selectorValidator>): void {
+	assertMaxLength("Highlight", selector.quote.exact, LIMITS.highlightText);
+	for (const context of [selector.quote.prefix, selector.quote.suffix]) {
+		assertMaxLength("Highlight context", context, LIMITS.selectorContext);
+	}
+	for (const path of [
+		selector.range?.startContainer,
+		selector.range?.endContainer,
+	]) {
+		assertMaxLength("Highlight position", path, LIMITS.selectorPath);
+	}
+}
 
 /**
  * Create a new highlight.
@@ -78,121 +106,154 @@ export const create = mutation({
 		url: v.string(),
 		selector: selectorValidator,
 		text: v.string(),
-		visibility: v.optional(
-			v.union(v.literal("private"), v.literal("friends"), v.literal("public"))
-		),
+		/** The page's title. Cut if long. */
+		title: v.optional(v.string()),
+		visibility: v.optional(visibilityValidator),
+		/** Send it to Curius too. Only an explicit true ever does. */
+		toCurius: v.optional(v.boolean()),
+		/** A UUID made by the client, reused when it repeats this request. */
+		clientId: v.optional(v.string()),
 	},
 	handler: async (ctx, args) => {
 		const { userId } = await requireAuth(ctx);
 
-		await rateLimiter.limit(ctx, "highlightCreate", {
-			key: userId,
-			throws: true,
-		});
+		const created = await findCreated(ctx, "highlights", userId, args.clientId);
+		if (created) return loadHydrated(ctx, created._id);
+		await assertWithinLimit(ctx, "highlightCreate", userId);
 
-		const normalizedUrl = normalizeUrl(args.url);
-		const urlHash = await hashUrl(normalizedUrl);
-		const domain = extractDomain(normalizedUrl);
-		const searchContent = `${args.text} ${domain}`;
+		if (!args.text.trim()) throw new ConvexError("Highlight is empty.");
+		assertMaxLength("Highlight", args.text, LIMITS.highlightText);
+		assertSelector(args.selector);
+		const url = parseWebUrl(args.url);
 
+		// The caller may name an audience explicitly, but when it doesn't the
+		// highlight has to land on the user's own `highlightsVisibility`
+		// setting — that field is what the settings page tells them their
+		// highlights are set to. The extension's CREATE_HIGHLIGHT path sends no
+		// visibility at all, so this is the branch that decides the audience
+		// for essentially every highlight made while browsing.
+		const user = await ctx.db.get(userId);
+		const visibility =
+			args.visibility ?? user?.highlightsVisibility ?? "friends";
+		assertSendable(args.toCurius, visibility);
+		const toCurius =
+			args.toCurius === true && (await sendsNewSaves(ctx, userId));
+
+		const urlHash = await hashUrl(url);
 		const id = await ctx.db.insert("highlights", {
 			userId,
-			url: normalizedUrl,
+			url,
 			urlHash,
 			selector: args.selector,
 			text: args.text,
-			visibility: args.visibility ?? "friends",
-			searchContent,
+			title: truncate(args.title?.trim(), LIMITS.title) || undefined,
+			visibility,
+			searchContent: highlightSearchContent({ ...args, url }),
+			savedAt: Date.now(),
+			toCurius: toCurius || undefined,
 		});
-
-		const doc = await ctx.db.get(id);
-		if (!doc) throw new Error("Failed to load created highlight");
-		const [hydrated] = await hydrateHighlights(ctx, [doc]);
-		return hydrated;
+		await bumpCounts(ctx, userId, { [visibility]: 1 });
+		await keepPage(ctx, userId, urlHash);
+		await syncHighlight(ctx, id, { asked: toCurius });
+		await rememberCreated(ctx, "highlights", userId, args.clientId, id);
+		return loadHydrated(ctx, id);
 	},
 });
 
 /**
- * List public highlights for the landing gallery. No auth required.
- * Returns the most recent `limit` highlights with visibility === "public",
- * hydrated with author name + image, enriched with the page domain.
+ * Once filled the landing page with strangers' highlights, which nobody
+ * moderates. Empty now, and kept only for web pages opened before this
+ * release, which fail without it. Remove in the next one.
  */
 export const listPublic = query({
 	args: { limit: v.optional(v.number()) },
-	handler: async (ctx, args) => {
-		const limit = Math.min(args.limit ?? 12, 50);
-		const rows = await ctx.db
-			.query("highlights")
-			.withIndex("by_visibility", (q) => q.eq("visibility", "public"))
-			.order("desc")
-			.take(limit);
-		const hydrated = await hydrateHighlights(ctx, rows);
-		return hydrated.map((h) => ({
-			...h,
-			domain: extractDomain(h.url),
-		}));
-	},
+	returns: v.array(v.any()),
+	handler: () => [],
 });
 
 /**
  * List own highlights (paginated).
  */
 export const listMine = query({
-	args: { paginationOpts: v.any() },
+	args: { paginationOpts: paginationOptsValidator },
 	handler: async (ctx, args) => {
 		const auth = await getAuthenticatedUser(ctx);
 		if (!auth) return { page: [], isDone: true, continueCursor: "" };
 
-		return ctx.db
+		const result = await ctx.db
 			.query("highlights")
-			.withIndex("by_userId", (q) => q.eq("userId", auth.userId))
+			.withIndex("by_userId_savedAt", (q) => q.eq("userId", auth.userId))
 			.order("desc")
 			.paginate(args.paginationOpts);
+		return {
+			...result,
+			page: await Promise.all(
+				result.page.map(async (h) => ({
+					...(await presentItem(ctx, h, true)),
+					title: await pageTitle(ctx, h, "owner"),
+				}))
+			),
+		};
 	},
 });
 
 // Internal variant for API-key-authenticated HTTP actions. Caller must have
 // already validated the bearer token and resolved the userId.
 export const listByUserInternal = internalQuery({
-	args: { userId: v.id("users"), paginationOpts: v.any() },
+	args: { userId: v.id("users"), paginationOpts: paginationOptsValidator },
 	handler: async (ctx, args) => {
-		return ctx.db
+		const result = await ctx.db
 			.query("highlights")
-			.withIndex("by_userId", (q) => q.eq("userId", args.userId))
+			.withIndex("by_userId_savedAt", (q) => q.eq("userId", args.userId))
 			.order("desc")
 			.paginate(args.paginationOpts);
+		return {
+			...result,
+			page: await Promise.all(
+				result.page.map(async (h) => ({
+					...h,
+					title: await pageTitle(ctx, h, "owner"),
+				}))
+			),
+		};
 	},
 });
 
 /**
- * Update own highlight.
+ * Update own highlight. Narrowing the audience stops a copy that hasn't left
+ * for Curius yet; one already there stays until `curius.removeCopy`.
  */
 export const update = mutation({
 	args: {
 		id: v.id("highlights"),
-		visibility: v.optional(
-			v.union(v.literal("private"), v.literal("friends"), v.literal("public"))
-		),
+		visibility: v.optional(visibilityValidator),
+		toCurius: v.optional(v.boolean()),
 	},
 	handler: async (ctx, args) => {
-		const { userId } = await requireAuth(ctx);
-		const existing = await ctx.db.get(args.id);
-		if (!existing) throw new Error("Highlight not found");
-		if (existing.userId !== userId)
-			throw new Error("Not authorized to update this highlight");
-
-		const updates: Record<string, unknown> = {
-			updatedAt: Date.now(),
-		};
-		if (args.visibility !== undefined) {
-			updates.visibility = args.visibility;
+		const existing = await requireOwn(ctx, args.id);
+		const visibility = args.visibility ?? existing.visibility;
+		assertSendable(args.toCurius, visibility);
+		await keepHighlight(ctx, existing);
+		const asked =
+			args.toCurius === true &&
+			existing.importSource !== "curius" &&
+			(await sendsNewSaves(ctx, existing.userId));
+		if (asked) await ctx.db.patch(args.id, { toCurius: true });
+		else if (args.toCurius !== undefined || visibility === "private") {
+			await ctx.db.patch(args.id, { toCurius: undefined });
 		}
-
-		await ctx.db.patch(args.id, updates);
-		const doc = await ctx.db.get(args.id);
-		if (!doc) throw new Error("Failed to load updated highlight");
-		const [hydrated] = await hydrateHighlights(ctx, [doc]);
-		return hydrated;
+		if (args.visibility && args.visibility !== existing.visibility) {
+			await ctx.db.patch(args.id, {
+				visibility: args.visibility,
+				updatedAt: Date.now(),
+			});
+			await bumpCounts(ctx, existing.userId, {
+				[existing.visibility]: -1,
+				[args.visibility]: 1,
+			});
+		}
+		await syncHighlight(ctx, args.id, { asked });
+		return loadHydrated(ctx, args.id);
 	},
 });
 
@@ -202,55 +263,69 @@ export const update = mutation({
 export const remove = mutation({
 	args: { id: v.id("highlights") },
 	handler: async (ctx, args) => {
-		const { userId } = await requireAuth(ctx);
-		const existing = await ctx.db.get(args.id);
-		if (!existing) throw new Error("Highlight not found");
-		if (existing.userId !== userId)
-			throw new Error("Not authorized to delete this highlight");
-
+		const existing = await requireOwn(ctx, args.id);
+		await removeHighlightCopy(ctx, existing);
 		await cascadeDeleteHighlight(ctx, args.id);
-		return { success: true };
+		await bumpCounts(ctx, existing.userId, {
+			[existing.visibility]: -1,
+			importedHighlights: isUntouchedImport(existing) ? -1 : 0,
+		});
+		const { userId, urlHash } = existing;
+		// Its page may stay on Curius; `curius.removeCopy` takes this.
+		const leftOnCurius = await findLeftover(ctx, userId, urlHash);
+		return { success: true, leftOnCurius };
 	},
 });
 
-// Helper to hydrate highlights with user info
+/** Anyone can see what is on Curius, so a private highlight can't go there. */
+function assertSendable(
+	toCurius: boolean | undefined,
+	visibility: Doc<"highlights">["visibility"]
+) {
+	if (toCurius && visibility === "private") {
+		throw new ConvexError("A private highlight can't be saved to Curius.");
+	}
+}
+
+/** Another user's highlight reads as missing, so ids can't be probed. */
+async function requireOwn(ctx: MutationCtx, id: Id<"highlights">) {
+	const { userId } = await requireAuth(ctx);
+	const highlight = await ctx.db.get(id);
+	if (!highlight || highlight.userId !== userId) {
+		throw new ConvexError("Highlight not found");
+	}
+	return highlight;
+}
+
+async function loadHydrated(ctx: MutationCtx, id: Id<"highlights">) {
+	const doc = await ctx.db.get(id);
+	const [hydrated] = doc ? await hydrateHighlights(ctx, [doc], doc.userId) : [];
+	if (!hydrated) throw new Error("Failed to load highlight");
+	return hydrated;
+}
+
 async function hydrateHighlights(
-	ctx: { db: { get: (id: Id<"users">) => Promise<unknown> } },
-	highlights: Array<{
-		_id: Id<"highlights">;
-		_creationTime: number;
-		userId: Id<"users">;
-		url: string;
-		urlHash: string;
-		selector: unknown;
-		text: string;
-		visibility: string;
-		searchContent?: string;
-		importSource?: string;
-		externalId?: string;
-		importedAt?: number;
-		updatedAt?: number;
-	}>
+	ctx: QueryCtx | MutationCtx,
+	highlights: Doc<"highlights">[],
+	viewerId?: Id<"users">
 ) {
 	const userIds = [...new Set(highlights.map((h) => h.userId))];
 	const users = await Promise.all(userIds.map((id) => ctx.db.get(id)));
-	const userMap = new Map<
-		string,
-		{ _id: Id<"users">; name: string; image?: string }
-	>();
-	for (const u of users) {
-		if (u) {
-			const user = u as { _id: Id<"users">; name: string; image?: string };
-			userMap.set(user._id, {
-				_id: user._id,
-				name: user.name,
-				image: user.image,
-			});
-		}
-	}
-
-	return highlights.map((h) => ({
-		...h,
-		user: userMap.get(h.userId) ?? null,
-	}));
+	const byId = new Map(
+		users.filter((u) => u !== null).map((u) => [u._id, publicUser(u)])
+	);
+	const seen = viewerId
+		? await loadSeenOnCurius(ctx, viewerId)
+		: new Set<string>();
+	return Promise.all(
+		highlights.map(async (h) => {
+			const isOwner = h.userId === viewerId;
+			const item = await presentItem(ctx, h, isOwner);
+			return {
+				...item,
+				externalId: isOwner ? item.externalId : sharedCuriusId(h, seen),
+				user: byId.get(h.userId) ?? null,
+			};
+		})
+	);
 }

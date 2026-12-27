@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<title>Structures</title>
+		<style>
+			body {
+				max-width: 640px;
+				margin: 40px auto;
+				font:
+					17px/1.6 Georgia,
+					serif;
+			}
+		</style>
+	</head>
+	<body>
+		<p id="inline">
+			A sentence with <em>emphasis, <strong>strength</strong></em> and
+			<a href="#x">a link</a> inside it.
+		</p>
+		<ul id="list">
+			<li>First item of the list</li>
+			<li>Second item of the list</li>
+			<li>Third item of the list</li>
+		</ul>
+		<pre id="code"><code>const answer = 42;
+  if (answer) {
+    return "yes";
+  }</code></pre>
+		<table id="table">
+			<tr>
+				<td>North</td>
+				<td>12</td>
+			</tr>
+			<tr>
+				<td>South</td>
+				<td>31</td>
+			</tr>
+		</table>
+		<section id="repeats">
+			<p>The same refrain returns.</p>
+			<p>The same refrain returns.</p>
+			<p>The same refrain returns.</p>
+		</section>
+		<p id="overlap">One long line that two readers marked differently.</p>
+		<div id="editable" contenteditable>Editable text to select.</div>
+		<textarea id="field">Textarea text to select.</textarea>
+		<input id="input" value="Input text to select." />
+		<my-article></my-article>
+		<script>
+			customElements.define(
+				"my-article",
+				class extends HTMLElement {
+					connectedCallback() {
+						this.attachShadow({ mode: "open" }).innerHTML =
+							"<p id='shadow'>A paragraph inside an open shadow tree.</p>";
+					}
+				}
+			);
+		</script>
+	</body>
+</html>

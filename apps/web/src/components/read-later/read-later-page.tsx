@@ -1,120 +1,195 @@
 import { api } from "@convex/_generated/api";
+import { SearchResults, useSearchText } from "@gloss/dashboard";
+import {
+	CatchBoundary,
+	type ErrorComponentProps,
+	Link,
+	useNavigate,
+} from "@tanstack/react-router";
 import { useQuery } from "convex/react";
-import { ArrowDownAZ, ArrowUpAZ, Search, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 
-import Loader from "@/components/loader";
-import { TagFilterPills } from "@/components/profile/tag-filter-pills";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import type { LibraryRow, SavedPage } from "@/components/library/types";
+import type { ReadLaterSearch } from "@/lib/library-search";
 
-import { ReadLaterList } from "./read-later-list";
+import { savedTime } from "@/components/cards/utils";
+import { LibraryFrame } from "@/components/library/library-frame";
+import {
+	EmptyState,
+	ListFailed,
+	LoadingRows,
+	LoadMore,
+	SEARCH_HOST,
+} from "@/components/library/list-parts";
+import { RowList } from "@/components/library/row-list";
+import { TagSide } from "@/components/library/tag-side";
 
-export function ReadLaterPage() {
-	const [searchInput, setSearchInput] = useState("");
-	const [debouncedSearch, setDebouncedSearch] = useState("");
-	const [selectedTagId, setSelectedTagId] = useState<string | null>(null);
-	const [sortOrder, setSortOrder] = useState<"asc" | "desc">("desc");
+const PAGE_SIZE = 50;
+/** The most the server reads at once. */
+const MAX_ITEMS = 500;
 
-	useEffect(() => {
-		const timer = setTimeout(() => setDebouncedSearch(searchInput), 300);
-		return () => clearTimeout(timer);
-	}, [searchInput]);
-
-	useEffect(() => {
-		const handleKeyDown = (e: KeyboardEvent) => {
-			if (e.key === "Escape" && searchInput) {
-				setSearchInput("");
-				setDebouncedSearch("");
-			}
-		};
-		window.addEventListener("keydown", handleKeyDown);
-		return () => window.removeEventListener("keydown", handleKeyDown);
-	}, [searchInput]);
-
-	const user = useQuery(api.users.getMe);
-	const tags = useQuery(api.bookmarks.listTags, user ? {} : "skip");
-
-	if (user === undefined) {
+export function ReadLaterPage(search: ReadLaterSearch) {
+	const [text] = useSearchText();
+	const me = useQuery(api.users.getMe);
+	if (text.trim()) {
 		return (
-			<div className="flex min-h-[calc(100vh-4rem)] items-center justify-center">
-				<Loader />
-			</div>
+			<LibraryFrame>
+				<SearchResults host={SEARCH_HOST} mine readerId={me?._id} />
+			</LibraryFrame>
 		);
 	}
+	return (
+		<CatchBoundary
+			errorComponent={ReadingListFailed}
+			getResetKey={() => "read-later"}
+		>
+			<ReadingList {...search} />
+		</CatchBoundary>
+	);
+}
 
-	if (!user) {
-		return (
-			<div className="flex min-h-[calc(100vh-4rem)] flex-col items-center justify-center px-6">
-				<p className="text-sm text-muted-foreground">
-					Unable to load your bookmarks
-				</p>
-			</div>
-		);
-	}
+function ReadingListFailed({ reset }: ErrorComponentProps) {
+	return (
+		<LibraryFrame>
+			<ListFailed reset={reset} />
+		</LibraryFrame>
+	);
+}
+
+function ReadingList({ tag, oldest }: ReadLaterSearch) {
+	const navigate = useNavigate({ from: "/read-later" });
+	const [limit, setLimit] = useState(PAGE_SIZE);
+	const [last, setLast] = useState<ReturnType<typeof useReadLater>>();
+	const result = useReadLater(limit);
+	// Raising the limit starts a new query; keep the current rows meanwhile.
+	if (result && result !== last) setLast(result);
+	const data = result ?? last;
+
+	const isCut = data !== undefined && data.total > MAX_ITEMS;
+	const hasMore =
+		data !== undefined &&
+		data.items.length < Math.min(data.total, MAX_ITEMS) &&
+		limit <= MAX_ITEMS;
+	const loadNext = useCallback(() => {
+		setLimit((current) => current + PAGE_SIZE);
+	}, []);
+
+	const rows = (data?.items ?? [])
+		.filter(({ tags }) => !tag || tags.some(({ name }) => name === tag))
+		.map(toRow);
+	// Both need the whole list, which loads a page at a time while the end of
+	// it is on screen.
+	const isPartial = hasMore && (oldest || tag !== undefined);
 
 	return (
-		<div className="mx-auto w-full max-w-4xl px-6 py-10">
-			<h1 className="mb-6 text-lg font-medium text-foreground">Read Later</h1>
-
-			<div className="relative mb-4">
-				<Search className="absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-				<Input
-					className="h-10 rounded-md border-border/60 bg-muted/30 pr-9 pl-9 focus-visible:bg-background"
-					onChange={(e) => setSearchInput(e.target.value)}
-					placeholder="Search bookmarks..."
-					value={searchInput}
+		<LibraryFrame
+			controls={
+				data && data.total > 1 ? (
+					<label className="flex items-center gap-2.5 text-sm">
+						<span className="sr-only">Order</span>
+						<select
+							className="g-field w-auto"
+							onChange={({ target }) =>
+								void navigate({
+									search: (current) => ({
+										...current,
+										oldest: target.value === "oldest" || undefined,
+									}),
+									replace: true,
+								})
+							}
+							value={oldest ? "oldest" : "newest"}
+						>
+							<option value="newest">Newest first</option>
+							<option value="oldest">Oldest first</option>
+						</select>
+					</label>
+				) : undefined
+			}
+			side={
+				<TagSide
+					selected={tag}
+					tags={data && listTags(data.items)}
+					to="/read-later"
 				/>
-				{searchInput && (
-					<button
-						className="absolute top-1/2 right-3 -translate-y-1/2 text-muted-foreground transition-colors hover:text-foreground"
-						onClick={() => {
-							setSearchInput("");
-							setDebouncedSearch("");
-						}}
-						type="button"
-					>
-						<X className="h-4 w-4" />
-					</button>
-				)}
-			</div>
+			}
+		>
+			{!data || isPartial ? (
+				<LoadingRows />
+			) : (
+				<RowList
+					empty={hasMore ? null : <NothingToRead tag={tag} />}
+					key={tag}
+					list="/read-later"
+					rows={oldest ? rows.toReversed() : rows}
+				/>
+			)}
+			{isCut && !hasMore && (
+				<p className="g-details py-6">
+					These are the {MAX_ITEMS} you added last, of{" "}
+					{data.total.toLocaleString()}. Marking some as read makes room for the
+					rest.
+				</p>
+			)}
+			{hasMore && (
+				<LoadMore isLoading={result === undefined} onLoad={loadNext} />
+			)}
+		</LibraryFrame>
+	);
+}
 
-			<div className="mb-4 flex items-center justify-between gap-4">
-				<div className="min-w-0 flex-1">
-					<TagFilterPills
-						isLoading={tags === undefined}
-						onSelectTag={setSelectedTagId}
-						selectedTagId={selectedTagId}
-						tags={tags ?? []}
-					/>
-				</div>
-				<Button
-					className="shrink-0 gap-1.5 text-muted-foreground"
-					onClick={() =>
-						setSortOrder((prev) => (prev === "desc" ? "asc" : "desc"))
-					}
-					size="sm"
-					variant="ghost"
-				>
-					{sortOrder === "desc" ? (
-						<>
-							<ArrowDownAZ className="h-3.5 w-3.5" />
-							<span>Newest</span>
-						</>
-					) : (
-						<>
-							<ArrowUpAZ className="h-3.5 w-3.5" />
-							<span>Oldest</span>
-						</>
-					)}
-				</Button>
-			</div>
+function useReadLater(limit: number) {
+	return useQuery(api.bookmarks.listReadLater, { limit });
+}
 
-			<ReadLaterList
-				searchQuery={debouncedSearch}
-				selectedTagId={selectedTagId}
-				sortOrder={sortOrder}
-			/>
-		</div>
+type ReadLaterItem = NonNullable<
+	ReturnType<typeof useReadLater>
+>["items"][number];
+
+function toRow({ passage, ...bookmark }: ReadLaterItem): LibraryRow {
+	return {
+		urlHash: bookmark.urlHash,
+		url: bookmark.url,
+		title: bookmark.title,
+		favicon: bookmark.favicon,
+		savedAt: savedTime(bookmark),
+		bookmark,
+		highlights: { items: [], total: 0 },
+		friends: passage && { text: passage.text, person: passage.user, total: 1 },
+	};
+}
+
+/** Tags of what is loaded, most used first. Uncounted, as there may be more. */
+function listTags(items: Pick<SavedPage, "tags">[]) {
+	const uses = new Map<string, number>();
+	for (const { name } of items.flatMap(({ tags }) => tags)) {
+		if (name !== "to-read") uses.set(name, (uses.get(name) ?? 0) + 1);
+	}
+	return [...uses]
+		.toSorted(([, a], [, b]) => b - a)
+		.map(([name]) => ({ name }));
+}
+
+function NothingToRead({ tag }: { tag: string | undefined }) {
+	return tag ? (
+		<EmptyState
+			action={
+				<Link className="g-button" to="/read-later">
+					Show the whole list
+				</Link>
+			}
+		>
+			Nothing on your reading list is tagged “{tag}”.
+		</EmptyState>
+	) : (
+		<EmptyState
+			action={
+				<Link className="g-button" to="/library">
+					Find a page in your library
+				</Link>
+			}
+		>
+			Pages you mark “Read later” wait here until you get to them.
+		</EmptyState>
 	);
 }

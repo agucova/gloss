@@ -1,36 +1,50 @@
-import { expect, test } from "../fixtures/extension";
+import { WEB_URL } from "../fixtures/backend";
+import { addBookmark, addHighlight, befriend } from "../fixtures/data";
+import { expect, signIn, test } from "../fixtures/extension";
 
-test.describe("Extension newtab page", () => {
-	test("newtab page loads and shows the Gloss UI", async ({
-		page,
-		extensionId,
-	}) => {
-		await page.goto(`chrome-extension://${extensionId}/newtab.html`);
+test("the new tab page asks signed-out people to sign in", async ({
+	page,
+	extensionId,
+}) => {
+	await page.goto(`chrome-extension://${extensionId}/newtab.html`);
+	await expect(page.getByRole("link", { name: "Sign in" })).toHaveAttribute(
+		"href",
+		`${WEB_URL}/login`
+	);
+});
 
-		// The newtab page should render something visible
-		// When unauthenticated, it shows a sign-in prompt with the logo
-		await page.waitForLoadState("domcontentloaded");
-
-		// Either the dashboard loads (authenticated) or the unauthenticated state shows
-		// Both contain the Gloss logo
-		const logo = page.locator("svg").first();
-		await expect(logo).toBeVisible({ timeout: 10_000 });
+test("the new tab page shows the homepage, with links that leave the extension", async ({
+	context,
+	page,
+	extensionId,
+	newUser,
+}) => {
+	const [ada, ben] = await Promise.all([newUser("Ada"), newUser("Ben")]);
+	await befriend(ada, ben);
+	await addHighlight(
+		ben,
+		"https://example.com/shared",
+		"Something Ben marked",
+		"friends"
+	);
+	await addBookmark(ada, {
+		url: "https://example.com/later",
+		title: "For later",
+		tags: ["to-read"],
 	});
+	await signIn(context, ada);
 
-	test("newtab shows sign-in prompt when unauthenticated", async ({
-		page,
-		extensionId,
-	}) => {
-		await page.goto(`chrome-extension://${extensionId}/newtab.html`);
+	await page.goto(`chrome-extension://${extensionId}/newtab.html`);
+	await expect(page.getByText("Something Ben marked")).toBeVisible();
+	await expect(page.getByRole("link", { name: /For later/ })).toBeVisible();
 
-		// Wait for the auth check to complete
-		await page.waitForFunction(
-			() => !document.body.textContent?.includes("Loading..."),
-			{ timeout: 10_000 }
+	// A relative link would resolve inside the extension and go nowhere.
+	const internal = await page
+		.getByRole("link")
+		.evaluateAll((links) =>
+			links
+				.map((link) => (link as HTMLAnchorElement).href)
+				.filter((href) => href.startsWith("chrome-extension:"))
 		);
-
-		// When not authenticated, should show "Sign in to see your dashboard"
-		const signInText = page.getByText("Sign in to see your dashboard");
-		await expect(signInText).toBeVisible({ timeout: 5_000 });
-	});
+	expect(internal).toEqual([]);
 });

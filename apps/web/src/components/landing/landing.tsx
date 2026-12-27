@@ -1,32 +1,24 @@
-import { LandingBanner } from "./landing-banner";
+import { PublicHeader } from "@/components/public-header";
+
+import { LandingCurius } from "./landing-curius";
 import { LandingDemo } from "./landing-demo";
 import { LandingFeatures } from "./landing-features";
 import { LandingFooter } from "./landing-footer";
-import { LandingGallery } from "./landing-gallery";
 import { LandingHero } from "./landing-hero";
-import { LandingTopBar } from "./landing-top-bar";
+import { LandingOpen } from "./landing-open";
 
 export function Landing() {
 	return (
-		<div
-			className="relative min-h-screen w-full text-landing-ink"
-			style={{ colorScheme: "light" }}
-		>
-			<div
-				aria-hidden="true"
-				className="fixed inset-0 -z-10 bg-landing-surface"
-			/>
-			<div className="mx-auto flex w-full max-w-[1440px] flex-col">
-				<LandingBanner />
-				<LandingTopBar />
-				<main className="flex flex-col">
-					<LandingHero />
-					<LandingDemo />
-					<LandingFeatures />
-					<LandingGallery />
-				</main>
-				<LandingFooter />
-			</div>
-		</div>
+		<>
+			<PublicHeader returnsHere={false} />
+			<main className="mx-auto w-full max-w-page px-5 md:px-7">
+				<LandingHero />
+				<LandingDemo />
+				<LandingFeatures />
+				<LandingCurius />
+				<LandingOpen />
+			</main>
+			<LandingFooter />
+		</>
 	);
 }

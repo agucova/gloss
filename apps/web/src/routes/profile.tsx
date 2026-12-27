@@ -1,17 +1,12 @@
 import { api } from "@convex/_generated/api";
-import { createFileRoute, Navigate, redirect } from "@tanstack/react-router";
+import { createFileRoute, Navigate } from "@tanstack/react-router";
 import { useQuery } from "convex/react";
 
-import { authClient } from "@/lib/auth-client";
+import { requireSession } from "@/lib/require-session";
 
 export const Route = createFileRoute("/profile")({
 	component: ProfileRedirect,
-	beforeLoad: async () => {
-		const session = await authClient.getSession();
-		if (!session.data) {
-			throw redirect({ to: "/login" });
-		}
-	},
+	beforeLoad: requireSession,
 });
 
 function ProfileRedirect() {

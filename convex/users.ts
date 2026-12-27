@@ -1,20 +1,57 @@
-import { v } from "convex/values";
+import { paginationOptsValidator } from "convex/server";
+import { ConvexError, v } from "convex/values";
 
-import { internalQuery, mutation, query } from "./_generated/server";
+import type { Doc, Id } from "./_generated/dataModel";
+
+import { components, internal } from "./_generated/api";
+import {
+	action,
+	internalQuery,
+	mutation,
+	query,
+	type QueryCtx,
+} from "./_generated/server";
+import { describeSync } from "./curiusOutbox";
+import { closeAccount } from "./lib/account";
+import {
+	DEFAULT_AUDIENCE,
+	fallbackVisibility,
+	getViewer,
+	pageTitle,
+	visibleBookmarkCount,
+	visibleLevels,
+} from "./lib/audience";
 import { getAuthenticatedUser, requireAuth } from "./lib/auth";
-import { areFriends, getFriendIds } from "./lib/friends";
-import { rateLimiter } from "./lib/ratelimit";
+import { listOwnBookmarks, listVisibleBookmarks } from "./lib/bookmarks";
+import { presentItem } from "./lib/curiusCopy";
+import { findConnection, getControlFor } from "./lib/curiusSync";
+import { getFriendIds, getRelationship, publicUser } from "./lib/friends";
+import { assertMaxLength, clampLimit, LIMITS } from "./lib/limits";
+import { assertWithinLimit } from "./lib/ratelimit";
+import { mergeNewestFirst, parseTimeCursor, savedTime } from "./lib/recency";
+import { getCounts, visibleHighlightCount } from "./lib/stats";
+import { listTagsWithCounts, listVisibleTags } from "./lib/tags";
+import { safeProfileUrl } from "./lib/url";
+import { normalizeUsername, usernameProblem } from "./lib/username";
+import { visibilityValidator } from "./lib/validators";
 import { canViewProfile } from "./lib/visibility";
+
+function findByUsername(ctx: QueryCtx, username: string) {
+	return ctx.db
+		.query("users")
+		.withIndex("by_username", (q) => q.eq("username", username))
+		.first();
+}
 
 export const checkUsername = query({
 	args: { username: v.string() },
 	handler: async (ctx, args) => {
-		const normalized = args.username.toLowerCase().trim();
-		const existing = await ctx.db
-			.query("users")
-			.withIndex("by_username", (q) => q.eq("username", normalized))
-			.first();
-		return { available: !existing };
+		const username = normalizeUsername(args.username);
+		const problem = usernameProblem(username);
+		if (problem) return { available: false, reason: problem };
+		return (await findByUsername(ctx, username))
+			? { available: false, reason: "That username is taken." }
+			: { available: true, reason: null };
 	},
 });
 
@@ -27,24 +64,21 @@ export const getMe = query({
 		const user = await ctx.db.get(auth.userId);
 		if (!user) return null;
 
-		// Counts
-		const highlights = await ctx.db
-			.query("highlights")
-			.withIndex("by_userId", (q) => q.eq("userId", auth.userId))
-			.collect();
-		const bookmarks = await ctx.db
-			.query("bookmarks")
-			.withIndex("by_userId", (q) => q.eq("userId", auth.userId))
-			.collect();
+		const counts = await getCounts(ctx, auth.userId);
 		const friendIds = await getFriendIds(ctx, auth.userId);
-
 		return {
 			...user,
-			highlightCount: highlights.length,
-			bookmarkCount: bookmarks.length,
+			highlightCount: visibleHighlightCount(counts, true, false),
+			bookmarkCount: counts.bookmarks,
 			friendCount: friendIds.length,
 		};
 	},
+});
+
+/** The caller's id, for actions, which can't read the database themselves. */
+export const getMyIdInternal = internalQuery({
+	args: {},
+	handler: async (ctx) => (await getAuthenticatedUser(ctx))?.userId ?? null,
 });
 
 // Internal variant for API-key-authenticated HTTP actions.
@@ -67,20 +101,60 @@ export const updateProfile = mutation({
 	handler: async (ctx, args) => {
 		const { userId } = await requireAuth(ctx);
 
+		assertMaxLength("Name", args.name, LIMITS.name);
+		assertMaxLength("Bio", args.bio, LIMITS.bio);
+		assertMaxLength("Website", args.website, LIMITS.website);
+		assertMaxLength("Twitter handle", args.twitterHandle, LIMITS.handle);
+		assertMaxLength("GitHub handle", args.githubHandle, LIMITS.handle);
+		assertMaxLength("Image URL", args.image, LIMITS.url);
+
 		const updates: Record<string, unknown> = { updatedAt: Date.now() };
-		if (args.name !== undefined) updates.name = args.name;
+		if (args.name !== undefined) {
+			if (!args.name.trim()) throw new ConvexError("Name can't be empty.");
+			updates.name = args.name.trim();
+		}
 		if (args.bio !== undefined) updates.bio = args.bio;
-		if (args.website !== undefined) updates.website = args.website;
+		// An empty string clears the field; anything else has to survive
+		// safeProfileUrl, which rejects schemes that execute. Without this the
+		// profile page renders whatever is stored as a raw href, and profiles
+		// are public by default.
+		if (args.website !== undefined) {
+			if (args.website.trim() === "") {
+				updates.website = undefined;
+			} else {
+				const safe = safeProfileUrl(args.website);
+				if (!safe) {
+					throw new ConvexError("Website must be an http:// or https:// URL.");
+				}
+				updates.website = safe;
+			}
+		}
 		if (args.twitterHandle !== undefined)
 			updates.twitterHandle = args.twitterHandle;
 		if (args.githubHandle !== undefined)
 			updates.githubHandle = args.githubHandle;
-		if (args.image !== undefined) updates.image = args.image;
+		// Loaded by everyone who sees the profile, so it has to be a web image.
+		if (args.image !== undefined) {
+			const image = safeProfileUrl(args.image);
+			if (args.image.trim() && !image?.startsWith("https:")) {
+				throw new ConvexError("Image must be an https:// URL.");
+			}
+			updates.image = image ?? undefined;
+		}
 
 		await ctx.db.patch(userId, updates);
 		return userId;
 	},
 });
+
+/** As much about Curius as a page needs to know, which isn't why. */
+async function summarizeSync(
+	ctx: QueryCtx,
+	connection: Doc<"curiusCredentials">
+): Promise<"ok" | "login" | "trouble"> {
+	const { state } = (await describeSync(ctx, connection)).sync;
+	return state === "ok" || state === "login" ? state : "trouble";
+}
 
 export const getSettings = query({
 	args: {},
@@ -90,29 +164,30 @@ export const getSettings = query({
 
 		const user = await ctx.db.get(auth.userId);
 		if (!user) return null;
+		const connection = await findConnection(ctx, user._id);
+		const { writes } = await getControlFor(ctx, user._id);
 
 		return {
 			profileVisibility: user.profileVisibility ?? "public",
 			highlightsVisibility: user.highlightsVisibility ?? "friends",
-			bookmarksVisibility: user.bookmarksVisibility ?? "public",
+			bookmarksVisibility: user.bookmarksVisibility ?? DEFAULT_AUDIENCE,
 			highlightDisplayFilter: user.highlightDisplayFilter ?? "friends",
 			commentDisplayMode: user.commentDisplayMode ?? "collapsed",
 			themePreference: user.themePreference ?? "system",
+			// The extension needs these on every page, and gets them here.
+			savingToCurius: writes !== "unavailable",
+			sendNewSaves: connection?.sendNewSaves ?? null,
+			firstSendShown: user.curiusFirstSendShown ?? false,
+			curiusSync: connection && (await summarizeSync(ctx, connection)),
 		};
 	},
 });
 
 export const updateSettings = mutation({
 	args: {
-		profileVisibility: v.optional(
-			v.union(v.literal("private"), v.literal("friends"), v.literal("public"))
-		),
-		highlightsVisibility: v.optional(
-			v.union(v.literal("private"), v.literal("friends"), v.literal("public"))
-		),
-		bookmarksVisibility: v.optional(
-			v.union(v.literal("private"), v.literal("friends"), v.literal("public"))
-		),
+		profileVisibility: v.optional(visibilityValidator),
+		highlightsVisibility: v.optional(visibilityValidator),
+		bookmarksVisibility: v.optional(visibilityValidator),
 		highlightDisplayFilter: v.optional(
 			v.union(v.literal("anyone"), v.literal("friends"), v.literal("me"))
 		),
@@ -131,8 +206,14 @@ export const updateSettings = mutation({
 			updates.profileVisibility = args.profileVisibility;
 		if (args.highlightsVisibility !== undefined)
 			updates.highlightsVisibility = args.highlightsVisibility;
-		if (args.bookmarksVisibility !== undefined)
+		if (args.bookmarksVisibility !== undefined) {
 			updates.bookmarksVisibility = args.bookmarksVisibility;
+			// Only new pages follow the change. Older ones without an audience
+			// of their own keep the one they had.
+			const user = await ctx.db.get(userId);
+			updates.olderBookmarksVisibility = user && fallbackVisibility(user);
+			updates.signupDefaultNarrowed = undefined;
+		}
 		if (args.highlightDisplayFilter !== undefined)
 			updates.highlightDisplayFilter = args.highlightDisplayFilter;
 		if (args.commentDisplayMode !== undefined)
@@ -150,78 +231,54 @@ export const setUsername = mutation({
 	handler: async (ctx, args) => {
 		const { userId } = await requireAuth(ctx);
 
-		await rateLimiter.limit(ctx, "usernameChange", {
-			key: userId,
-			throws: true,
-		});
+		await assertWithinLimit(ctx, "usernameChange", userId);
 
-		const normalized = args.username.toLowerCase().trim();
+		const normalized = normalizeUsername(args.username);
+		const problem = usernameProblem(normalized);
+		if (problem) throw new ConvexError(problem);
 
-		// Check uniqueness
-		const existing = await ctx.db
-			.query("users")
-			.withIndex("by_username", (q) => q.eq("username", normalized))
-			.first();
-		if (existing && existing._id !== userId)
-			throw new Error("Username already taken");
+		const existing = await findByUsername(ctx, normalized);
+		if (existing && existing._id !== userId) {
+			throw new ConvexError("Username already taken");
+		}
 
 		await ctx.db.patch(userId, { username: normalized, updatedAt: Date.now() });
 		return { success: true };
 	},
 });
 
+/** Load a user whose profile the caller may see, or null for no access. */
+async function viewUser(ctx: QueryCtx, userId: Id<"users">) {
+	const auth = await getAuthenticatedUser(ctx);
+	const viewerId = auth?.userId ?? null;
+	const user = await ctx.db.get(userId);
+	if (!user || (await canViewProfile(ctx, viewerId, user)) === "none") {
+		return { user: null, viewer: "stranger" as const };
+	}
+	return { user, viewer: await getViewer(ctx, viewerId, userId) };
+}
+
 export const getByUsername = query({
 	args: { username: v.string() },
 	handler: async (ctx, args) => {
-		const normalized = args.username.toLowerCase().trim();
-		const user = await ctx.db
-			.query("users")
-			.withIndex("by_username", (q) => q.eq("username", normalized))
-			.first();
+		const user = await findByUsername(ctx, normalizeUsername(args.username));
 		if (!user) return null;
 
 		const auth = await getAuthenticatedUser(ctx);
-		const access = await canViewProfile(ctx, auth?.userId ?? null, user);
+		const viewerId = auth?.userId ?? null;
+		const access = await canViewProfile(ctx, viewerId, user);
 		if (access === "none") return null;
 
-		const isOwnProfile = auth?.userId === user._id;
-		const isFriend = auth
-			? await areFriends(ctx, auth.userId, user._id)
-			: false;
-
-		// Count highlights based on visibility
-		const highlights = await ctx.db
-			.query("highlights")
-			.withIndex("by_userId", (q) => q.eq("userId", user._id))
-			.collect();
-		let highlightCount: number;
-		if (isOwnProfile) {
-			highlightCount = highlights.length;
-		} else if (isFriend) {
-			highlightCount = highlights.filter(
-				(h) => h.visibility === "public" || h.visibility === "friends"
-			).length;
-		} else {
-			highlightCount = highlights.filter(
-				(h) => h.visibility === "public"
-			).length;
-		}
-
-		// Count bookmarks based on user's bookmarks visibility setting
-		const bookmarksVisibility = user.bookmarksVisibility ?? "public";
-		let bookmarkCount = 0;
-		if (
-			isOwnProfile ||
-			bookmarksVisibility === "public" ||
-			(bookmarksVisibility === "friends" && isFriend)
-		) {
-			const bookmarks = await ctx.db
-				.query("bookmarks")
-				.withIndex("by_userId", (q) => q.eq("userId", user._id))
-				.collect();
-			bookmarkCount = bookmarks.length;
-		}
-
+		const { relationship, friendshipId } = await getRelationship(
+			ctx,
+			viewerId,
+			user._id
+		);
+		const isOwnProfile = relationship === "self";
+		const isFriend = relationship === "friends";
+		const viewer = await getViewer(ctx, viewerId, user._id);
+		const counts = await getCounts(ctx, user._id);
+		const bookmarkCount = visibleBookmarkCount(counts, user, viewer);
 		const friendIds = await getFriendIds(ctx, user._id);
 
 		return {
@@ -234,148 +291,169 @@ export const getByUsername = query({
 			githubHandle: user.githubHandle,
 			image: user.image,
 			profileVisibility: user.profileVisibility ?? "public",
-			highlightCount,
+			highlightCount: visibleHighlightCount(counts, isOwnProfile, isFriend),
 			bookmarkCount,
 			friendCount: friendIds.length,
 			isOwnProfile,
 			isFriend,
+			relationship,
+			friendshipId,
+			// Even when the setting hides them, some may be shared one by one.
+			canViewBookmarks:
+				bookmarkCount > 0 || visibleLevels(user, viewer).includes(undefined),
 		};
+	},
+});
+
+const MAX_PEOPLE = 20;
+
+/**
+ * Find people to befriend, by name or username prefix or by exact email.
+ *
+ * Private profiles stay out unless the two already have a connection, because
+ * their owner asked not to be found. Emails are matched but never returned.
+ */
+export const searchPeople = query({
+	args: { q: v.string() },
+	handler: async (ctx, args) => {
+		const auth = await getAuthenticatedUser(ctx);
+		const q = args.q.trim().slice(0, LIMITS.searchQuery).replace(/^@/, "");
+		if (!auth || q.length < 2) return [];
+
+		const handle = q.toLowerCase();
+		const byEmail = q.includes("@")
+			? await ctx.db
+					.query("users")
+					.withIndex("by_email", (r) => r.eq("email", handle))
+					.take(1)
+			: [];
+		const byUsername = await ctx.db
+			.query("users")
+			.withIndex("by_username", (r) =>
+				r.gte("username", handle).lt("username", `${handle}\uffff`)
+			)
+			.take(MAX_PEOPLE);
+		const byName = await ctx.db
+			.query("users")
+			.withSearchIndex("search_name", (r) => r.search("name", q))
+			.take(MAX_PEOPLE);
+
+		const candidates = new Map(
+			[...byEmail.filter((u) => u.emailVerified), ...byUsername, ...byName]
+				.filter((u) => u._id !== auth.userId && !u.banned)
+				.map((u) => [u._id, u])
+		);
+		const people = await Promise.all(
+			[...candidates.values()].map(async (user) => ({
+				hidden: user.profileVisibility === "private",
+				person: {
+					...publicUser(user),
+					...(await getRelationship(ctx, auth.userId, user._id)),
+				},
+			}))
+		);
+		return people
+			.filter((p) => !p.hidden || p.person.relationship !== "none")
+			.slice(0, MAX_PEOPLE)
+			.map((p) => p.person);
 	},
 });
 
 export const getUserHighlights = query({
 	args: {
 		userId: v.id("users"),
-		paginationOpts: v.any(),
+		paginationOpts: paginationOptsValidator,
 		search: v.optional(v.string()),
 	},
 	handler: async (ctx, args) => {
-		const auth = await getAuthenticatedUser(ctx);
+		const { user, viewer } = await viewUser(ctx, args.userId);
+		if (!user) return { page: [], isDone: true, continueCursor: "" };
 
-		const targetUser = await ctx.db.get(args.userId);
-		if (!targetUser) return { page: [], isDone: true, continueCursor: "" };
+		// Read each audience on its own, so rows the viewer can't see never use
+		// up a page.
+		const visible: Doc<"highlights">["visibility"][] = ["public"];
+		if (viewer !== "stranger") visible.push("friends");
+		if (viewer === "owner") visible.push("private");
 
-		const access = await canViewProfile(ctx, auth?.userId ?? null, targetUser);
-		if (access === "none") {
-			return { page: [], isDone: true, continueCursor: "" };
-		}
+		const present = (rows: Doc<"highlights">[]) =>
+			Promise.all(
+				rows.map(async (h) => ({
+					...(await presentItem(ctx, h, viewer === "owner")),
+					title: await pageTitle(ctx, h, viewer),
+				}))
+			);
 
-		const isOwn = auth?.userId === args.userId;
-		const isFriend = auth
-			? await areFriends(ctx, auth.userId, args.userId)
-			: false;
-
-		if (args.search) {
-			const results = await ctx.db
-				.query("highlights")
-				.withSearchIndex("search_content", (q) =>
-					q.search("searchContent", args.search!).eq("userId", args.userId)
+		const search = args.search?.trim().slice(0, LIMITS.searchQuery);
+		if (search) {
+			const hits = await Promise.all(
+				visible.map((visibility) =>
+					ctx.db
+						.query("highlights")
+						.withSearchIndex("search_content", (q) =>
+							q
+								.search("searchContent", search)
+								.eq("userId", args.userId)
+								.eq("visibility", visibility)
+						)
+						.take(50)
 				)
-				.take(50);
+			);
 			return {
-				page: filterHighlightsByVisibility(results, isOwn, isFriend),
+				page: await present(
+					hits
+						.flat()
+						.toSorted((a, b) => savedTime(b) - savedTime(a))
+						.slice(0, 50)
+				),
 				isDone: true,
 				continueCursor: "",
 			};
 		}
 
-		const results = await ctx.db
-			.query("highlights")
-			.withIndex("by_userId", (q) => q.eq("userId", args.userId))
-			.order("desc")
-			.paginate(args.paginationOpts);
-
-		return {
-			...results,
-			page: filterHighlightsByVisibility(results.page, isOwn, isFriend),
-		};
+		const cursor = parseTimeCursor(args.paginationOpts.cursor);
+		const result = await mergeNewestFirst(
+			visible.map((visibility) =>
+				ctx.db
+					.query("highlights")
+					.withIndex("by_userId_visibility_savedAt", (q) =>
+						q
+							.eq("userId", args.userId)
+							.eq("visibility", visibility)
+							.lte("savedAt", cursor.before)
+					)
+					.order("desc")
+			),
+			clampLimit(args.paginationOpts.numItems, 20, 100),
+			cursor
+		);
+		return { ...result, page: await present(result.page) };
 	},
 });
 
 export const getUserBookmarks = query({
 	args: {
 		userId: v.id("users"),
-		paginationOpts: v.any(),
+		paginationOpts: paginationOptsValidator,
 		tagId: v.optional(v.id("tags")),
 		search: v.optional(v.string()),
 	},
 	handler: async (ctx, args) => {
-		const auth = await getAuthenticatedUser(ctx);
-
-		const targetUser = await ctx.db.get(args.userId);
-		if (!targetUser) return { page: [], isDone: true, continueCursor: "" };
-
-		// Profile-level visibility gates everything — a hidden profile hides its
-		// bookmarks too.
-		const access = await canViewProfile(ctx, auth?.userId ?? null, targetUser);
-		if (access === "none") {
-			return { page: [], isDone: true, continueCursor: "" };
-		}
-
-		const isOwn = auth?.userId === args.userId;
-		const isFriend = auth
-			? await areFriends(ctx, auth.userId, args.userId)
-			: false;
-
-		// Bookmark-specific visibility (the user's own tighter setting).
-		const bookmarksVis = targetUser.bookmarksVisibility ?? "public";
-		if (
-			!isOwn &&
-			(bookmarksVis === "private" || (bookmarksVis === "friends" && !isFriend))
-		) {
-			return { page: [], isDone: true, continueCursor: "" };
-		}
-
-		if (args.search) {
-			const results = await ctx.db
-				.query("bookmarks")
-				.withSearchIndex("search_content", (q) =>
-					q.search("searchContent", args.search!).eq("userId", args.userId)
-				)
-				.take(50);
-			return { page: results, isDone: true, continueCursor: "" };
-		}
-
-		return ctx.db
-			.query("bookmarks")
-			.withIndex("by_userId", (q) => q.eq("userId", args.userId))
-			.order("desc")
-			.paginate(args.paginationOpts);
+		const { user, viewer } = await viewUser(ctx, args.userId);
+		if (!user) return { page: [], isDone: true, continueCursor: "" };
+		return viewer === "owner"
+			? listOwnBookmarks(ctx, args)
+			: listVisibleBookmarks(ctx, { ...args, owner: user, viewer });
 	},
 });
 
 export const getUserTags = query({
 	args: { userId: v.id("users") },
 	handler: async (ctx, args) => {
-		const auth = await getAuthenticatedUser(ctx);
-
-		const targetUser = await ctx.db.get(args.userId);
-		if (!targetUser) return [];
-
-		const access = await canViewProfile(ctx, auth?.userId ?? null, targetUser);
-		if (access === "none") return [];
-
-		const tags = await ctx.db
-			.query("tags")
-			.withIndex("by_userId", (q) => q.eq("userId", args.userId))
-			.collect();
-
-		const tagsWithCounts = await Promise.all(
-			tags.map(async (tag) => {
-				const bts = await ctx.db
-					.query("bookmarkTags")
-					.withIndex("by_tagId", (q) => q.eq("tagId", tag._id))
-					.collect();
-				return { ...tag, bookmarkCount: bts.length };
-			})
-		);
-
-		tagsWithCounts.sort((a, b) => {
-			if (a.isSystem !== b.isSystem) return a.isSystem ? -1 : 1;
-			return b.bookmarkCount - a.bookmarkCount;
-		});
-
-		return tagsWithCounts;
+		const { user, viewer } = await viewUser(ctx, args.userId);
+		if (!user) return [];
+		return viewer === "owner"
+			? listTagsWithCounts(ctx, args.userId)
+			: listVisibleTags(ctx, user, viewer);
 	},
 });
 
@@ -395,25 +473,88 @@ export const getUserFriends = query({
 
 		const friendIds = await getFriendIds(ctx, args.userId);
 		const friends = await Promise.all(friendIds.map((id) => ctx.db.get(id)));
-		return friends.filter(Boolean).map((f) => ({
-			_id: f!._id,
-			name: f!.name,
-			image: f!.image,
-			username: f!.username,
-		}));
+		return friends.filter((f) => f !== null).map(publicUser);
 	},
 });
 
-// Helper for visibility filtering
-function filterHighlightsByVisibility<T extends { visibility: string }>(
-	highlights: T[],
-	isOwn: boolean,
-	isFriend: boolean
-): T[] {
-	if (isOwn) return highlights;
-	return highlights.filter((h) => {
-		if (h.visibility === "public") return true;
-		if (h.visibility === "friends" && isFriend) return true;
-		return false;
-	});
-}
+// ─── Account ────────────────────────────────────────
+
+/**
+ * Permanently delete the caller's account. The username is typed as a
+ * confirmation; accounts that never chose one confirm with an empty string.
+ */
+export const deleteAccount = mutation({
+	args: { confirmUsername: v.string() },
+	handler: async (ctx, args) => {
+		const { userId, authId } = await requireAuth(ctx);
+		const user = await ctx.db.get(userId);
+		if (!user) throw new ConvexError("Account not found");
+		if (normalizeUsername(args.confirmUsername) !== (user.username ?? "")) {
+			throw new ConvexError("That doesn't match your username.");
+		}
+
+		for (const model of ["session", "account", "passkey"] as const) {
+			let cursor: string | null = null;
+			let isDone = false;
+			while (!isDone) {
+				const result = (await ctx.runMutation(
+					components.betterAuth.adapter.deleteMany,
+					{
+						input: { model, where: [{ field: "userId", value: authId }] },
+						paginationOpts: { numItems: 200, cursor },
+					}
+				)) as { isDone: boolean; continueCursor: string };
+				({ isDone, continueCursor: cursor } = result);
+			}
+		}
+		await ctx.runMutation(components.betterAuth.adapter.deleteOne, {
+			input: { model: "user", where: [{ field: "_id", value: authId }] },
+		});
+
+		await closeAccount(ctx, user);
+		return { success: true };
+	},
+});
+
+/**
+ * Everything the caller owns, as a JSON document ready to save to a file.
+ *
+ * Returned as text because Convex caps arrays at 8,192 items, fewer than a
+ * long-time Curius user can bring over.
+ */
+export const exportData = action({
+	args: {},
+	handler: async (ctx): Promise<string> => {
+		const userId: Id<"users"> | null = await ctx.runQuery(
+			internal.users.getMyIdInternal,
+			{}
+		);
+		if (!userId) throw new ConvexError("Authentication required");
+		await ctx.runMutation(internal.account.consumeExportBudget, { userId });
+
+		const profile: object | null = await ctx.runQuery(
+			internal.account.exportProfile,
+			{ userId }
+		);
+		const data: Record<string, unknown> = {
+			exportedAt: new Date().toISOString(),
+			...profile,
+		};
+		for (const kind of ["highlights", "bookmarks", "comments"] as const) {
+			const rows: object[] = [];
+			let cursor: string | null = null;
+			do {
+				const page: { rows: object[]; cursor: string | null } =
+					await ctx.runQuery(internal.account.exportPage, {
+						userId,
+						kind,
+						cursor,
+					});
+				rows.push(...page.rows);
+				cursor = page.cursor;
+			} while (cursor);
+			data[kind] = rows;
+		}
+		return JSON.stringify(data, null, 2);
+	},
+});

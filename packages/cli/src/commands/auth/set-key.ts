@@ -37,7 +37,7 @@ export const setKeyCommand = buildCommand({
 	docs: {
 		brief: "Set API key directly",
 		fullDescription:
-			"Manually set an API key for authentication. You can create API keys in the Gloss web app settings. The key will be stored in ~/.config/gloss/config.json.",
+			"Manually set an API key for authentication. The key will be stored in ~/.config/gloss/config.json.",
 		customUsage: ["gloss_sk_abc123..."],
 	},
 });

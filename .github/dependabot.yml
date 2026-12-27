@@ -1,0 +1,29 @@
+version: 2
+updates:
+  - package-ecosystem: bun
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 3
+    open-pull-requests-limit: 5
+    groups:
+      # These release in step and break when mixed.
+      better-auth:
+        patterns: ["better-auth", "@better-auth/*", "@convex-dev/better-auth"]
+      minor-and-patch:
+        update-types: [minor, patch]
+        exclude-patterns:
+          ["better-auth", "@better-auth/*", "@convex-dev/better-auth"]
+    ignore:
+      # vite-plugin-solid and better-auth both require Solid 1.x.
+      - dependency-name: solid-js
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]

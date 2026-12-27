@@ -4,13 +4,9 @@ import chalk from "chalk";
 import { runOAuthFlow } from "../../lib/oauth.js";
 
 export const loginCommand = buildCommand({
-	async func(this: CommandContext) {
+	async func(this: CommandContext, flags: { browser: boolean }) {
 		try {
-			this.process.stdout.write(
-				chalk.blue("Starting browser authentication flow...\n")
-			);
-
-			const result = await runOAuthFlow();
+			const result = await runOAuthFlow({ openBrowser: flags.browser });
 
 			this.process.stdout.write(
 				chalk.green("\n✓ Successfully authenticated!\n")
@@ -31,10 +27,18 @@ export const loginCommand = buildCommand({
 			process.exit(1);
 		}
 	},
-	parameters: {},
+	parameters: {
+		flags: {
+			browser: {
+				kind: "boolean",
+				brief: "Open the sign-in page automatically",
+				default: true,
+			},
+		},
+	},
 	docs: {
 		brief: "Authenticate with Gloss via browser",
 		fullDescription:
-			"Opens your browser to authenticate with Gloss. After logging in, an API key will be securely stored in ~/.config/gloss/config.json.",
+			"Opens your browser to authenticate with Gloss. After you approve, an API key is saved in ~/.config/gloss/config.json. The approval has to reach this computer, so with --no-browser open the printed address in a browser running here.",
 	},
 });

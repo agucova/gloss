@@ -1,8 +1,9 @@
-import { buildCommand, type CommandContext, numberParser } from "@stricli/core";
+import { buildCommand, type CommandContext } from "@stricli/core";
 import chalk from "chalk";
 
 import { listTags } from "../lib/api-client.js";
 import { loadConfig } from "../lib/config.js";
+import { describeError, parseLimit } from "../lib/options.js";
 import {
 	formatJson,
 	formatTagsCSV,
@@ -23,7 +24,7 @@ export const tagsListCommand = buildCommand({
 
 			const response = await listTags(flags.limit);
 
-			if (response.tags.length === 0) {
+			if (response.tags.length === 0 && format !== "json") {
 				this.process.stdout.write(chalk.yellow("No tags found.\n"));
 				return;
 			}
@@ -51,9 +52,7 @@ export const tagsListCommand = buildCommand({
 			this.process.stdout.write(`${output}\n`);
 		} catch (error) {
 			this.process.stderr.write(
-				chalk.red(
-					`✗ Failed to list tags: ${error instanceof Error ? error.message : "Unknown error"}\n`
-				)
+				chalk.red(`✗ Failed to list tags: ${describeError(error)}\n`)
 			);
 			process.exit(1);
 		}
@@ -62,8 +61,8 @@ export const tagsListCommand = buildCommand({
 		flags: {
 			limit: {
 				kind: "parsed",
-				parse: numberParser,
-				brief: "Maximum results (default: 50)",
+				parse: parseLimit,
+				brief: "Maximum results (default: all)",
 				optional: true,
 			},
 			format: {

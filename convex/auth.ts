@@ -5,8 +5,10 @@ import {
 	type GenericCtx,
 } from "@convex-dev/better-auth";
 import { convex, crossDomain } from "@convex-dev/better-auth/plugins";
+import { APIError } from "better-auth/api";
 import { betterAuth, type BetterAuthOptions } from "better-auth/minimal";
 import { admin, magicLink, testUtils } from "better-auth/plugins";
+import { Resend } from "resend";
 
 import type { DataModel } from "./_generated/dataModel";
 
@@ -14,22 +16,86 @@ import { components, internal } from "./_generated/api";
 import { query } from "./_generated/server";
 import authConfig from "./auth.config";
 import betterAuthSchema from "./betterAuth/schema";
-import { cascadeDeleteUser } from "./lib/cascade";
+import { closeAccount } from "./lib/account";
+import { DEFAULT_AUDIENCE } from "./lib/audience";
+import { bans } from "./lib/bans";
 import { rateLimiter } from "./lib/ratelimit";
+import { signInEmail } from "./lib/signInEmail";
+import { isDevDeployment } from "./lib/testUsers";
 
-const siteUrl = process.env.SITE_URL!;
+/**
+ * Better-Auth's CORS origin and the base for every redirect it issues.
+ *
+ * Read without asserting: `convex deploy` analyzes these modules in an
+ * environment with no deployment env vars, and `createAuthOptions` runs at
+ * module scope inside the Better-Auth component's adapter, so anything that
+ * throws here fails the push itself even when the variable is set on the
+ * target deployment.
+ */
+const siteUrl = process.env.SITE_URL ?? "";
 
-// Extension origin(s) Better-Auth should accept once the extension starts
-// making authenticated API calls. Set via
+// Chrome and Edge extension origins are stable — derived from the manifest
+// `key` in development and from the store-assigned id in production — so they
+// are enumerated explicitly. Set via
 // `bunx convex env set EXTENSION_ORIGINS chrome-extension://<id>,...`.
-const extensionOrigins = (process.env.EXTENSION_ORIGINS ?? "")
+const staticExtensionOrigins = (process.env.EXTENSION_ORIGINS ?? "")
 	.split(",")
 	.map((o) => o.trim())
 	.filter(Boolean);
 
-// biome-ignore lint/suspicious/noExplicitAny: AuthFunctions typing depends on
-// the regenerated _generated/api.d.ts, which only stabilizes after convex dev
-// reprocesses this file; a narrow cast keeps the initial build clean.
+// Firefox derives a fresh random UUID for `moz-extension://` on every
+// installation, so no fixed list can cover Firefox users. A wildcard is not an
+// option either: the component strips one trailing `*` before handing the
+// value to the CORS router, which then compares origins for exact equality.
+// Echoing the request's own origin back is what remains.
+//
+// Restricting the echo to a full UUID under the moz-extension scheme keeps the
+// blast radius at zero for the web: a page cannot forge an Origin header, and
+// CORS is only ever enforced by a browser, so a non-browser client with a
+// spoofed header was never subject to it and gains nothing. A Firefox
+// extension that could reach this already holds host permissions granted at
+// install and can read the cookie directly.
+const MOZ_EXTENSION_ORIGIN =
+	/^moz-extension:\/\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
+ * Origins allowed to carry credentials to `/api/auth/*`. The component
+ * resolves this per request and reuses the result as the CORS allowlist, so
+ * this is the single place origins are decided.
+ *
+ * `request` is genuinely optional — Better-Auth also calls this with no
+ * argument while building its context.
+ */
+const resolveTrustedOrigins = (request?: Request): string[] => {
+	// A deployment serving real traffic without SITE_URL cannot complete a
+	// single sign-in, and an empty allowlist entry would silently match
+	// nothing. Assert on the request path only — Better-Auth also resolves
+	// this with no request while building its context, and the push-time
+	// analysis above must not throw.
+	if (request && !siteUrl) {
+		throw new Error(
+			"SITE_URL is not set on this Convex deployment. " +
+				"Set it with `bunx convex env set SITE_URL <web app origin>`."
+		);
+	}
+
+	const origins = [
+		siteUrl,
+		"https://appleid.apple.com",
+		...staticExtensionOrigins,
+	].filter(Boolean);
+
+	const origin = request?.headers.get("origin");
+	if (origin && MOZ_EXTENSION_ORIGIN.test(origin)) {
+		origins.push(origin);
+	}
+	return origins;
+};
+
+// AuthFunctions typing depends on the regenerated _generated/api.d.ts, which
+// only stabilizes after convex dev reprocesses this file; a narrow cast keeps
+// the initial build clean.
+// oxlint-disable-next-line typescript-eslint/no-explicit-any
 const authFunctions: AuthFunctions = internal.auth as any;
 
 export const authComponent = createClient<DataModel, typeof betterAuthSchema>(
@@ -50,10 +116,17 @@ export const authComponent = createClient<DataModel, typeof betterAuthSchema>(
 						image: authUser.image ?? undefined,
 						profileVisibility: "public",
 						highlightsVisibility: "friends",
-						bookmarksVisibility: "public",
+						bookmarksVisibility: DEFAULT_AUDIENCE,
 						highlightDisplayFilter: "friends",
 						commentDisplayMode: "collapsed",
 						themePreference: "system",
+					});
+					await ctx.db.insert("userStats", {
+						userId,
+						private: 0,
+						friends: 0,
+						public: 0,
+						bookmarks: 0,
 					});
 					await authComponent.setUserId(ctx, authUser._id, userId);
 				},
@@ -86,7 +159,7 @@ export const authComponent = createClient<DataModel, typeof betterAuthSchema>(
 						.withIndex("by_authId", (q) => q.eq("authId", authUser._id))
 						.first();
 					if (user) {
-						await cascadeDeleteUser(ctx, user._id);
+						await closeAccount(ctx, user);
 					}
 				},
 			},
@@ -98,12 +171,27 @@ export const authComponent = createClient<DataModel, typeof betterAuthSchema>(
 // `authFunctions: internal.auth` resolves to these.
 export const { onCreate, onUpdate, onDelete } = authComponent.triggersApi();
 
+/**
+ * Which sign-in methods the deployment is actually provisioned for. A
+ * provider Better-Auth never registered answers `/sign-in/social` with
+ * `404 PROVIDER_NOT_FOUND`, so any client that renders its button
+ * unconditionally offers the user a dead end. These predicates are the
+ * single source of truth: `createAuthOptions` builds the real providers
+ * from them, and `getAuthCapabilities` reports them to clients so the UI
+ * only ever offers what the backend can serve.
+ */
+const isGoogleConfigured = () =>
+	Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
+const isAppleConfigured = () =>
+	Boolean(process.env.APPLE_CLIENT_ID && process.env.APPLE_CLIENT_SECRET);
+const isMagicLinkConfigured = () => Boolean(process.env.RESEND_API_KEY);
+
 export const createAuthOptions = (
 	ctx: GenericCtx<DataModel>
 ): BetterAuthOptions => {
 	const socialProviders: Record<string, object> = {};
 
-	if (process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET) {
+	if (isGoogleConfigured()) {
 		socialProviders.google = {
 			clientId: process.env.GOOGLE_CLIENT_ID,
 			clientSecret: process.env.GOOGLE_CLIENT_SECRET,
@@ -111,7 +199,7 @@ export const createAuthOptions = (
 		};
 	}
 
-	if (process.env.APPLE_CLIENT_ID && process.env.APPLE_CLIENT_SECRET) {
+	if (isAppleConfigured()) {
 		socialProviders.apple = {
 			clientId: process.env.APPLE_CLIENT_ID,
 			clientSecret: process.env.APPLE_CLIENT_SECRET,
@@ -121,65 +209,56 @@ export const createAuthOptions = (
 	const plugins: NonNullable<BetterAuthOptions["plugins"]> = [
 		crossDomain({ siteUrl }),
 		convex({ authConfig }),
-		passkeyPlugin(),
-		admin(),
+		// Passkeys are bound to the site that creates them. Left to itself the
+		// plugin would use this backend's own hostname, which browsers on the
+		// web app refuse.
+		passkeyPlugin({
+			rpID: siteUrl ? new URL(siteUrl).hostname : undefined,
+			rpName: "Gloss",
+			origin: siteUrl || undefined,
+		}),
+		bans(),
 	];
 
-	if (process.env.RESEND_API_KEY) {
+	if (isMagicLinkConfigured()) {
 		plugins.push(
 			magicLink({
 				sendMagicLink: async ({ email, url }) => {
-					// Rate-limit per recipient before we touch Resend. Throws a
-					// ConvexError on cap, which Better-Auth surfaces to the
-					// caller as a sign-in failure — intentionally indistinct
-					// from a normal send to avoid leaking whether the email
-					// has requested too many links (enumeration).
-					//
-					// `createAuthOptions` is typed with a generic ctx that
-					// could theoretically be a query ctx, but sendMagicLink
-					// only fires from the sign-in httpAction (mutation-
-					// capable). Narrow the cast here with a comment rather
-					// than threading mutation-only ctx through the whole
-					// options builder.
-					await rateLimiter.limit(
+					// Rate-limit per recipient before we touch Resend. The ctx is
+					// typed as possibly a query's, but this only runs from the
+					// sign-in httpAction, which can write.
+					const limit = await rateLimiter.limit(
 						ctx as Parameters<typeof rateLimiter.limit>[0],
 						"magicLinkEmail",
-						{ key: email.toLowerCase(), throws: true }
+						{ key: email.toLowerCase() }
 					);
+					if (!limit.ok) {
+						throw new APIError("TOO_MANY_REQUESTS", {
+							message: "Too many sign-in emails. Try again in an hour.",
+						});
+					}
 
 					const fromAddress =
 						process.env.EMAIL_FROM ?? "Gloss <noreply@gloss.space>";
 					const isProduction = process.env.NODE_ENV === "production";
 
-					const resend = await import("resend").then(
-						(m) => new m.Resend(process.env.RESEND_API_KEY)
-					);
-					await resend.emails
+					// Resend reports most failures as a returned `error`, not a throw.
+					const { error } = await new Resend(process.env.RESEND_API_KEY).emails
 						.send({
 							from: fromAddress,
 							to: email,
-							subject: "Sign in to Gloss",
-							html: `
-									<div style="font-family: system-ui, -apple-system, sans-serif; max-width: 480px; margin: 0 auto; padding: 40px 20px;">
-										<h1 style="font-size: 24px; font-weight: 500; margin-bottom: 24px; color: #1a1a1a;">Sign in to Gloss</h1>
-										<p style="font-size: 16px; line-height: 1.5; color: #4a4a4a; margin-bottom: 24px;">
-											Click the button below to sign in. This link expires in 10 minutes.
-										</p>
-										<a href="${url}" style="display: inline-block; background: #1a1a1a; color: #ffffff; padding: 12px 24px; border-radius: 8px; text-decoration: none; font-size: 14px; font-weight: 500;">
-											Sign in to Gloss
-										</a>
-										<p style="font-size: 14px; line-height: 1.5; color: #8a8a8a; margin-top: 32px;">
-											If you didn't request this email, you can safely ignore it.
-										</p>
-									</div>
-								`,
+							...signInEmail(url),
 							headers: isProduction
 								? undefined
 								: { "X-Entity-Ref-ID": crypto.randomUUID() },
 						})
-						.catch((err: unknown) =>
-							console.error("[auth] Failed to send magic link:", err)
-						);
+						.catch((err: unknown) => ({ error: err }));
+					if (error) {
+						console.error("[auth] Failed to send magic link:", error);
+						throw new APIError("BAD_GATEWAY", {
+							message: "We couldn't send that email. Try again shortly.",
+						});
+					}
 				},
 			})
 		);
@@ -196,12 +275,14 @@ export const createAuthOptions = (
 	// `test.login({ userId })` — no password required. The plugin is wired
 	// up in `/api/auth/_dev/create-session` in convex/http.ts. ALLOW_DEV_MINT
 	// must NEVER be set on the prod deployment.
-	const allowDevMint = process.env.ALLOW_DEV_MINT === "true";
-	if (allowDevMint) plugins.push(testUtils());
+	//
+	// The same goes for the admin plugin. Its endpoints let whoever has the
+	// admin role impersonate anyone; only the seeded development panel uses it.
+	if (isDevDeployment()) plugins.push(testUtils(), admin());
 
 	return {
 		baseURL: process.env.CONVEX_SITE_URL,
-		trustedOrigins: [siteUrl, "https://appleid.apple.com", ...extensionOrigins],
+		trustedOrigins: resolveTrustedOrigins,
 		database: authComponent.adapter(ctx),
 		// Cookies are issued on the Convex site origin and consumed by the
 		// web app (different origin) + the browser extension (different
@@ -237,4 +318,23 @@ export const getCurrentUser = query({
 	handler: async (ctx) => {
 		return authComponent.getAuthUser(ctx);
 	},
+});
+
+/**
+ * Sign-in methods this deployment can actually serve. Public on purpose —
+ * it is read by the unauthenticated /login route, and it discloses only
+ * which auth buttons to draw, never any credential.
+ *
+ * Passkey is always available: the plugin is registered unconditionally
+ * and needs no deployment-level secret, only a credential the user has
+ * already registered on their device.
+ */
+export const getAuthCapabilities = query({
+	args: {},
+	handler: () => ({
+		google: isGoogleConfigured(),
+		apple: isAppleConfigured(),
+		magicLink: isMagicLinkConfigured(),
+		passkey: true,
+	}),
 });

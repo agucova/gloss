@@ -1,42 +1,19 @@
-// Client
-export { CuriusClient, createCuriusClient } from "./client";
-// Errors
+export { chunkLinks } from "./chunk-links";
 export {
-	CuriusAuthError,
-	CuriusError,
-	CuriusNotFoundError,
-	CuriusRateLimitError,
-	CuriusValidationError,
-} from "./errors";
-
-// Schemas (for validation in other packages)
+	type CuriusApi,
+	CuriusClient,
+	type CuriusClientOptions,
+} from "./client";
+export { CuriusError, type CuriusFailure } from "./errors";
 export {
-	activityResponseSchema,
-	addHighlightInputSchema,
-	addLinkInputSchema,
-	allUsersResponseSchema,
-	connectCuriusInputSchema,
-	curiusHighlightSchema,
-	curiusLinkSchema,
-	curiusUserSchema,
-	deleteHighlightInputSchema,
-	getLinkByUrlInputSchema,
-	getNetworkHighlightsInputSchema,
-	highlightPositionSchema,
-	libraryEntrySchema,
-	libraryHighlightSchema,
-	libraryResponseSchema,
-	networkHighlightSchema,
-	networkInfoSchema,
-	networkLinkSchema,
-} from "./schemas";
-// Types
+	type CuriusLibrary,
+	type ImportLink,
+	readLibrary,
+	toImportLink,
+} from "./library";
 export type {
-	CuriusClientOptions,
-	CuriusHighlight,
-	CuriusLink,
-	CuriusUser,
-	HighlightPosition,
-	NetworkInfo,
-	NetworkLink,
-} from "./types";
+	CuriusAccount,
+	CuriusFollowedUser,
+	CuriusFriendHighlight,
+} from "./schemas";
+export { type CuriusSession, isSessionCookie } from "./session";

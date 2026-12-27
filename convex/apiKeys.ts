@@ -1,4 +1,4 @@
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 
 import {
 	internalMutation,
@@ -6,7 +6,8 @@ import {
 	mutation,
 	query,
 } from "./_generated/server";
-import { requireAuth } from "./lib/auth";
+import { getAuthenticatedUser, requireAuth } from "./lib/auth";
+import { assertMaxLength, LIMITS } from "./lib/limits";
 
 async function hashApiKey(plaintext: string): Promise<string> {
 	const data = new TextEncoder().encode(plaintext);
@@ -35,6 +36,14 @@ export const create = mutation({
 	},
 	handler: async (ctx, args) => {
 		const { userId } = await requireAuth(ctx);
+		assertMaxLength("Name", args.name, LIMITS.apiKeyName);
+		const existing = await ctx.db
+			.query("apiKeys")
+			.withIndex("by_userId", (q) => q.eq("userId", userId))
+			.collect();
+		if (existing.filter((k) => !k.revoked).length >= LIMITS.apiKeysPerUser) {
+			throw new ConvexError("Revoke an existing API key first.");
+		}
 
 		const { plaintext, keyPrefix } = generatePlaintextKey();
 		const keyHash = await hashApiKey(plaintext);
@@ -84,9 +93,7 @@ export const createForUser = internalMutation({
 export const list = query({
 	args: {},
 	handler: async (ctx) => {
-		const auth = await import("./lib/auth").then((m) =>
-			m.getAuthenticatedUser(ctx)
-		);
+		const auth = await getAuthenticatedUser(ctx);
 		if (!auth) return [];
 
 		const keys = await ctx.db
@@ -117,9 +124,11 @@ export const update = mutation({
 	handler: async (ctx, args) => {
 		const { userId } = await requireAuth(ctx);
 		const key = await ctx.db.get(args.id);
-		if (!key) throw new Error("API key not found");
-		if (key.userId !== userId) throw new Error("Not authorized");
+		if (!key || key.userId !== userId) {
+			throw new ConvexError("API key not found");
+		}
 
+		assertMaxLength("Name", args.name, LIMITS.apiKeyName);
 		const updates: Record<string, unknown> = {};
 		if (args.name !== undefined) updates.name = args.name;
 		if (args.scope !== undefined) updates.scope = args.scope;
@@ -134,8 +143,9 @@ export const revoke = mutation({
 	handler: async (ctx, args) => {
 		const { userId } = await requireAuth(ctx);
 		const key = await ctx.db.get(args.id);
-		if (!key) throw new Error("API key not found");
-		if (key.userId !== userId) throw new Error("Not authorized");
+		if (!key || key.userId !== userId) {
+			throw new ConvexError("API key not found");
+		}
 
 		await ctx.db.patch(args.id, { revoked: true });
 		return { success: true };
@@ -153,6 +163,7 @@ export const validate = internalQuery({
 		if (!key) return null;
 		if (key.revoked) return null;
 		if (key.expiresAt && key.expiresAt < Date.now()) return null;
+		if ((await ctx.db.get(key.userId))?.banned) return null;
 
 		return {
 			userId: key.userId,

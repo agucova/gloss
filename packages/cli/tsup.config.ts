@@ -11,7 +11,6 @@ export default defineConfig({
 	clean: true,
 	splitting: true,
 	sourcemap: true,
-	dts: true,
 	shims: true,
 	banner: {
 		// Add shebang for CLI binaries

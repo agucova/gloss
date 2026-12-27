@@ -1,20 +1,23 @@
 import { buildCommand, type CommandContext } from "@stricli/core";
 import chalk from "chalk";
 
-import { clearApiKey, getApiKey } from "../../lib/config.js";
+import { clearApiKey, loadConfig } from "../../lib/config.js";
 
 export const logoutCommand = buildCommand({
 	func(this: CommandContext) {
-		const currentKey = getApiKey();
-		if (!currentKey) {
+		if (loadConfig().apiKey) {
+			clearApiKey();
+			this.process.stdout.write(
+				chalk.green("✓ Logged out. API key removed from this computer.\n")
+			);
+		} else {
 			this.process.stdout.write(chalk.yellow("You are not logged in.\n"));
-			return;
 		}
-
-		clearApiKey();
-		this.process.stdout.write(
-			chalk.green("✓ Successfully logged out. API key removed.\n")
-		);
+		if (process.env.GLOSS_API_KEY) {
+			this.process.stdout.write(
+				chalk.yellow("GLOSS_API_KEY is still set in your environment.\n")
+			);
+		}
 	},
 	parameters: {},
 	docs: {

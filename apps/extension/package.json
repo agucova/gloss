@@ -1,6 +1,6 @@
 {
 	"name": "@gloss/extension",
-	"version": "0.1.0",
+	"version": "0.2.1",
 	"private": true,
 	"description": "Gloss browser extension for highlighting and sharing",
 	"type": "module",
@@ -12,32 +12,32 @@
 		"zip": "wxt zip",
 		"zip:firefox": "wxt zip -b firefox",
 		"compile": "tsc --noEmit",
-		"postinstall": "wxt prepare"
+		"postinstall": "wxt prepare",
+		"check-types": "tsc --noEmit"
 	},
 	"dependencies": {
-		"@convex-dev/better-auth": "^0.11.4",
-		"@floating-ui/dom": "^1.7.4",
+		"@convex-dev/better-auth": "^0.13.1",
 		"@gloss/anchoring": "workspace:*",
 		"@gloss/curius": "workspace:*",
 		"@gloss/dashboard": "workspace:*",
+		"@gloss/fonts": "workspace:*",
 		"better-auth": "catalog:",
 		"clsx": "^2.1.1",
-		"convex": "^1.35.1",
-		"lucide-react": "^0.473.0",
-		"react": "^19.2.3",
-		"react-dom": "^19.2.3",
-		"solid-js": "^1.9.11",
-		"tailwind-merge": "^3.3.1"
+		"convex": "^1.52.0",
+		"react": "^19.3.1",
+		"react-dom": "^19.3.1",
+		"solid-js": "^1.9.21"
 	},
 	"devDependencies": {
-		"@tailwindcss/vite": "^4.0.15",
-		"@types/chrome": "^0.0.304",
-		"@types/react": "^19.2.7",
-		"@types/react-dom": "^19.2.3",
-		"@vitejs/plugin-react": "^4.5.2",
-		"tailwindcss": "^4.0.15",
-		"typescript": "^5.9.3",
-		"vite-plugin-solid": "^2.11.10",
-		"wxt": "^0.20.6"
+		"@gloss/config": "workspace:*",
+		"@tailwindcss/vite": "^4.3.5",
+		"@types/chrome": "^0.3.10",
+		"@types/react": "^19.3.4",
+		"@types/react-dom": "^19.3.0",
+		"@vitejs/plugin-react": "^6.4.0",
+		"tailwindcss": "^4.3.5",
+		"typescript": "^7.1.2",
+		"vite-plugin-solid": "^2.11.17",
+		"wxt": "^0.21.5"
 	}
 }

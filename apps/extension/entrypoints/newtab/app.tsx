@@ -1,97 +1,112 @@
 /** @jsxImportSource react */
-import { Dashboard } from "@gloss/dashboard";
-import { useEffect, useState } from "react";
+import type { HomeHost, Person } from "@gloss/dashboard";
 
+import { Face, Home, readSnapshot, SearchField } from "@gloss/dashboard";
+import { useConvexAuth, useQuery } from "convex/react";
+import { useState } from "react";
+
+import { api } from "../../../../convex/_generated/api";
 import { Logo } from "../../components/logo";
-import { sendMessage } from "../../utils/messages";
-import { initTheme } from "../../utils/theme";
+import { useSession } from "./session";
+import { SettingsSync } from "./settings-sync";
 
-const WEB_APP_URL = import.meta.env.VITE_WEB_URL || "http://localhost:3001";
+const WEB_URL = import.meta.env.VITE_WEB_URL || "http://localhost:3001";
+const HOST: HomeHost = { webUrl: WEB_URL, pageTarget: "_self" };
 
-initTheme();
+const NAV = [
+	{ label: "Home", href: WEB_URL, isCurrent: true },
+	{ label: "Library", href: `${WEB_URL}/library`, isCurrent: false },
+	{ label: "People", href: `${WEB_URL}/friends`, isCurrent: false },
+];
 
-function Header() {
+/** Looks like the web app's, which is where its links lead. */
+function Header({ me }: { me: Person | undefined }) {
 	return (
-		<header className="bg-background">
-			<div className="mx-auto flex h-14 max-w-4xl items-center justify-between px-6">
-				<a
-					className="text-foreground"
-					href={WEB_APP_URL}
-					rel="noopener noreferrer"
-					target="_blank"
-				>
-					<Logo className="h-6 w-auto" />
-				</a>
-				<a
-					className="text-sm text-muted-foreground transition-colors hover:text-foreground"
-					href={WEB_APP_URL}
-					rel="noopener noreferrer"
-					target="_blank"
-				>
-					Open Gloss ↗
-				</a>
-			</div>
+		<header className="mx-auto flex w-full max-w-[70rem] flex-wrap items-center gap-x-4 gap-y-1 px-5 pt-3 md:gap-x-6 md:px-7 md:pt-5">
+			<a aria-label="Gloss" className="-ml-1.5 shrink-0" href={WEB_URL}>
+				<Logo className="h-7 w-auto" />
+			</a>
+			{me && (
+				<>
+					<nav aria-label="Main" className="flex flex-1 gap-3.5 md:gap-5">
+						{NAV.map(({ label, href, isCurrent }) => (
+							<a
+								aria-current={isCurrent ? "page" : undefined}
+								className="flex min-h-11 items-center text-body text-soft hover:text-ink aria-[current=page]:font-semibold aria-[current=page]:text-ink"
+								href={href}
+								key={label}
+							>
+								{label}
+							</a>
+						))}
+					</nav>
+					<div className="order-last w-full md:order-none md:w-[290px]">
+						<SearchField />
+					</div>
+					<a
+						aria-label="Your profile"
+						className="rounded-full p-0.5"
+						href={me.username ? `${WEB_URL}/u/${me.username}` : WEB_URL}
+					>
+						<Face color="you" person={me} size={32} />
+					</a>
+				</>
+			)}
 		</header>
 	);
 }
 
-function LoadingState() {
+function SignedOut() {
 	return (
-		<div className="flex min-h-screen items-center justify-center bg-background">
-			<p className="text-sm text-muted-foreground">Loading...</p>
-		</div>
-	);
-}
-
-function UnauthenticatedState() {
-	return (
-		<div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-background">
-			<Logo className="h-10 w-auto text-foreground" />
-			<p className="text-sm text-muted-foreground">
-				Sign in to see your dashboard
+		<div className="mx-auto w-full max-w-[70rem] px-5 pt-[16vh] md:px-7">
+			<h1 className="max-w-[22em] text-[29px]/[1.14] text-balance min-[761px]:text-[36px]/[1.12]">
+				Read closely, together
+			</h1>
+			<p className="mt-3 max-w-[56ch] text-pretty text-soft">
+				Sign in to see what your friends are marking, what you meant to read,
+				and everything you’ve highlighted.
 			</p>
-			<a
-				className="rounded-lg bg-foreground px-4 py-2 text-sm text-background transition-opacity hover:opacity-90"
-				href={`${WEB_APP_URL}/login`}
-				rel="noopener noreferrer"
-				target="_blank"
-			>
+			<a className="g-button g-button-main mt-6" href={`${WEB_URL}/login`}>
 				Sign in
 			</a>
 		</div>
 	);
 }
 
-type AuthState = "loading" | "authenticated" | "unauthenticated";
-
 export default function App() {
-	const [authState, setAuthState] = useState<AuthState>("loading");
+	const [cached] = useState(readSnapshot);
+	const session = useSession();
+	const { isAuthenticated } = useConvexAuth();
 
-	useEffect(() => {
-		let cancelled = false;
-		async function check() {
-			try {
-				const response = await sendMessage({ type: "GET_AUTH_STATUS" });
-				if (cancelled) return;
-				setAuthState(
-					response.authenticated ? "authenticated" : "unauthenticated"
-				);
-			} catch {
-				if (!cancelled) setAuthState("unauthenticated");
-			}
-		}
-		check();
-		return () => {
-			cancelled = true;
-		};
-	}, []);
+	const signedOut = session.status === "signed-out";
+	const userId = "userId" in session ? session.userId : undefined;
+	// Another account may have signed in since the snapshot was taken.
+	const snapshot =
+		signedOut || (userId && cached?.userId !== userId) ? null : cached;
 
-	if (authState === "loading") return <LoadingState />;
-	if (authState === "unauthenticated") return <UnauthenticatedState />;
+	const live = session.status === "signed-in" && isAuthenticated;
+	const me = useQuery(api.users.getMe, live ? {} : "skip") ?? snapshot?.me;
+
 	return (
-		<div className="min-h-screen bg-background">
-			<Header />
-			<Dashboard />
+		<div className="min-h-screen">
+			{live && <SettingsSync />}
+			<Header me={signedOut ? undefined : me} />
+			<main>
+				{signedOut ? (
+					<SignedOut />
+				) : (
+					(snapshot || session.status !== "checking") && (
+						<Home
+							host={HOST}
+							live={live}
+							offline={session.status === "unreachable"}
+							persist
+							snapshot={snapshot}
+							userId={userId}
+						/>
+					)
+				)}
+			</main>
 		</div>
 	);
 }

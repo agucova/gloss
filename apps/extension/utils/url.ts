@@ -34,11 +34,15 @@ export function normalizeUrl(urlString: string): string {
 	return url.toString();
 }
 
-export async function hashUrl(url: string): Promise<string> {
-	const normalizedUrl = normalizeUrl(url);
-	const encoder = new TextEncoder();
-	const data = encoder.encode(normalizedUrl);
-	const hashBuffer = await crypto.subtle.digest("SHA-256", data);
-	const hashArray = Array.from(new Uint8Array(hashBuffer));
-	return hashArray.map((b) => b.toString(16).padStart(2, "0")).join("");
+/**
+ * Identify a page to the server without giving its address. Stored pages were
+ * normalized before they were hashed, which normalizes again. That matters for
+ * a few addresses, such as those ending in "//".
+ */
+export async function hashPage(url: string): Promise<string> {
+	const data = new TextEncoder().encode(normalizeUrl(normalizeUrl(url)));
+	const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", data));
+	return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join(
+		""
+	);
 }

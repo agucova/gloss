@@ -1,7 +1,7 @@
 import type { Doc } from "@convex/_generated/dataModel";
 
 import { cn } from "@gloss/dashboard";
-import { Clock, Star } from "lucide-react";
+import { useState } from "react";
 
 type Tag = Doc<"tags"> & { bookmarkCount: number };
 
@@ -12,130 +12,69 @@ interface TagFilterPillsProps {
 	isLoading?: boolean;
 }
 
+/** About two rows, before asking for the rest. */
+const MAX_TAGS = 12;
+const SYSTEM_NAMES: Record<string, string> = {
+	favorites: "Favorites",
+	"to-read": "To read",
+};
+
 export function TagFilterPills({
 	tags,
 	selectedTagId,
 	onSelectTag,
 	isLoading,
 }: TagFilterPillsProps) {
-	if (isLoading) {
-		return (
-			<div className="mb-4 flex gap-2">
-				{[1, 2, 3].map((i) => (
-					<div
-						className="h-7 w-16 animate-pulse rounded-full bg-muted"
-						key={i}
-					/>
-				))}
-			</div>
-		);
-	}
+	const [isOpen, setIsOpen] = useState(false);
+	if (isLoading || tags.length === 0) return null;
 
-	if (tags.length === 0) {
-		return null;
-	}
+	const shown = isOpen
+		? tags
+		: tags.filter(
+				({ _id }, index) => index < MAX_TAGS || _id === selectedTagId
+			);
 
 	return (
-		<div className="relative mb-4">
-			{/* Gradient fade at edges */}
-			<div className="pointer-events-none absolute top-0 right-0 bottom-0 z-10 w-8 bg-gradient-to-l from-background to-transparent" />
-
-			{/* Scrollable pills container */}
-			<div className="scrollbar-none -mx-1 flex gap-2 overflow-x-auto px-1 pb-2">
-				{/* "All" pill */}
-				<button
-					className={cn(
-						"shrink-0 rounded-full px-3 py-1.5 text-xs font-medium transition-colors",
-						selectedTagId === null
-							? "bg-foreground text-background"
-							: "bg-muted/60 text-muted-foreground hover:bg-muted hover:text-foreground"
-					)}
-					onClick={() => onSelectTag(null)}
-					type="button"
-				>
-					All
-				</button>
-
-				{/* Tag pills */}
-				{tags.map((tag) => (
-					<TagPill
-						isSelected={selectedTagId === tag._id}
-						key={tag._id}
-						onClick={() =>
-							onSelectTag(selectedTagId === tag._id ? null : tag._id)
-						}
-						tag={tag}
-					/>
-				))}
-			</div>
-		</div>
-	);
-}
-
-interface TagPillProps {
-	tag: Tag;
-	isSelected: boolean;
-	onClick: () => void;
-}
-
-function getSystemTagIcon(tag: Tag, isSelected: boolean) {
-	const colorStyle = isSelected ? undefined : (tag.color ?? undefined);
-
-	if (tag.name === "favorites") {
-		return (
-			<Star
-				className="h-3 w-3"
-				fill={isSelected ? "currentColor" : (tag.color ?? "currentColor")}
-				style={{ color: colorStyle }}
-			/>
-		);
-	}
-	if (tag.name === "to-read") {
-		return <Clock className="h-3 w-3" style={{ color: colorStyle }} />;
-	}
-	return null;
-}
-
-function TagPill({ tag, isSelected, onClick }: TagPillProps) {
-	const tagIcon = tag.isSystem ? (
-		getSystemTagIcon(tag, isSelected)
-	) : (
-		<span
-			className="h-2 w-2 shrink-0 rounded-full"
-			style={{
-				backgroundColor: isSelected
-					? "currentColor"
-					: (tag.color ?? "currentColor"),
-			}}
-		/>
-	);
-
-	return (
-		<button
-			className={cn(
-				"flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium transition-colors",
-				isSelected
-					? "bg-foreground text-background"
-					: "bg-muted/60 text-muted-foreground hover:bg-muted hover:text-foreground"
-			)}
-			onClick={onClick}
-			type="button"
-		>
-			{/* Icon for system tags, colored dot for custom tags */}
-			{tagIcon}
-
-			{/* Tag name */}
-			<span>{tag.name === "to-read" ? "To Read" : tag.name}</span>
-
-			{/* Bookmark count */}
-			<span
-				className={cn(
-					"tabular-nums",
-					isSelected ? "text-background/70" : "text-muted-foreground/50"
+		<fieldset className="mt-4 mb-2">
+			<legend className="sr-only">Show pages with a tag</legend>
+			<div className="flex flex-wrap gap-2">
+				{shown.map((tag) => {
+					const isSelected = selectedTagId === tag._id;
+					return (
+						<button
+							aria-pressed={isSelected}
+							className={cn(
+								"g-tag cursor-pointer hover:bg-rule",
+								isSelected && "bg-press text-on-press hover:bg-press"
+							)}
+							key={tag._id}
+							onClick={() => onSelectTag(isSelected ? null : tag._id)}
+							type="button"
+						>
+							<span className="max-w-48 truncate">
+								{(tag.isSystem && SYSTEM_NAMES[tag.name]) || tag.name}
+							</span>
+							<span
+								className={cn(
+									"text-meta tabular-nums",
+									isSelected ? "opacity-80" : "text-soft"
+								)}
+							>
+								{tag.bookmarkCount}
+							</span>
+						</button>
+					);
+				})}
+				{shown.length < tags.length && (
+					<button
+						className="g-text-button px-1 text-meta"
+						onClick={() => setIsOpen(true)}
+						type="button"
+					>
+						All {tags.length} tags
+					</button>
 				)}
-			>
-				{tag.bookmarkCount}
-			</span>
-		</button>
+			</div>
+		</fieldset>
 	);
 }

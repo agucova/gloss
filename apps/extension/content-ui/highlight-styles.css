@@ -1,0 +1,136 @@
+/*
+ * How highlights look on a page. Injected through the manifest rather than a
+ * <style> element, so neither a page's CSP nor a script that rewrites <head>
+ * can remove it. Colors are written out because a page could change a variable.
+ */
+
+/* Yours. It sets its own text color, so it reads on light and dark pages. */
+::highlight(gloss-own),
+::highlight(gloss-saving),
+::highlight(gloss-pending) {
+	background-color: #ffe27a;
+	color: #211c0c;
+}
+/* Couldn't be saved yet. */
+::highlight(gloss-pending) {
+	text-decoration: underline 2px dashed #7a4b00;
+	text-underline-offset: 4px;
+}
+
+/*
+ * A friend's, in their color (`--person-page-N` in palette.css). "a" is the
+ * first line under the text, and "b" the line of a second person who marked
+ * the same words. `gloss-friend-more`, for anyone after that, draws nothing:
+ * their faces are beside the text.
+ */
+::highlight(gloss-friend-0-a) {
+	text-decoration: underline 2px #c94e0c;
+	text-decoration-skip-ink: none;
+	text-underline-offset: 4px;
+}
+::highlight(gloss-friend-1-a) {
+	text-decoration: underline 2px #3077dc;
+	text-decoration-skip-ink: none;
+	text-underline-offset: 4px;
+}
+::highlight(gloss-friend-2-a) {
+	text-decoration: underline 2px #2a914b;
+	text-decoration-skip-ink: none;
+	text-underline-offset: 4px;
+}
+::highlight(gloss-friend-3-a) {
+	text-decoration: underline 2px #008aa3;
+	text-decoration-skip-ink: none;
+	text-underline-offset: 4px;
+}
+::highlight(gloss-friend-4-a) {
+	text-decoration: underline 2px #d03275;
+	text-decoration-skip-ink: none;
+	text-underline-offset: 4px;
+}
+::highlight(gloss-friend-5-a) {
+	text-decoration: underline 2px #967600;
+	text-decoration-skip-ink: none;
+	text-underline-offset: 4px;
+}
+::highlight(gloss-friend-6-a) {
+	text-decoration: underline 2px #a948c5;
+	text-decoration-skip-ink: none;
+	text-underline-offset: 4px;
+}
+::highlight(gloss-friend-7-a) {
+	text-decoration: underline 2px #678811;
+	text-decoration-skip-ink: none;
+	text-underline-offset: 4px;
+}
+::highlight(gloss-friend-8-a) {
+	text-decoration: underline 2px #7361e4;
+	text-decoration-skip-ink: none;
+	text-underline-offset: 4px;
+}
+::highlight(gloss-friend-9-a) {
+	text-decoration: underline 2px #9d6f48;
+	text-decoration-skip-ink: none;
+	text-underline-offset: 4px;
+}
+::highlight(gloss-friend-0-b) {
+	text-decoration: underline 2px #c94e0c;
+	text-decoration-skip-ink: none;
+	text-underline-offset: 8px;
+}
+::highlight(gloss-friend-1-b) {
+	text-decoration: underline 2px #3077dc;
+	text-decoration-skip-ink: none;
+	text-underline-offset: 8px;
+}
+::highlight(gloss-friend-2-b) {
+	text-decoration: underline 2px #2a914b;
+	text-decoration-skip-ink: none;
+	text-underline-offset: 8px;
+}
+::highlight(gloss-friend-3-b) {
+	text-decoration: underline 2px #008aa3;
+	text-decoration-skip-ink: none;
+	text-underline-offset: 8px;
+}
+::highlight(gloss-friend-4-b) {
+	text-decoration: underline 2px #d03275;
+	text-decoration-skip-ink: none;
+	text-underline-offset: 8px;
+}
+::highlight(gloss-friend-5-b) {
+	text-decoration: underline 2px #967600;
+	text-decoration-skip-ink: none;
+	text-underline-offset: 8px;
+}
+::highlight(gloss-friend-6-b) {
+	text-decoration: underline 2px #a948c5;
+	text-decoration-skip-ink: none;
+	text-underline-offset: 8px;
+}
+::highlight(gloss-friend-7-b) {
+	text-decoration: underline 2px #678811;
+	text-decoration-skip-ink: none;
+	text-underline-offset: 8px;
+}
+::highlight(gloss-friend-8-b) {
+	text-decoration: underline 2px #7361e4;
+	text-decoration-skip-ink: none;
+	text-underline-offset: 8px;
+}
+::highlight(gloss-friend-9-b) {
+	text-decoration: underline 2px #9d6f48;
+	text-decoration-skip-ink: none;
+	text-underline-offset: 8px;
+}
+
+/* Pointed at, or open. */
+::highlight(gloss-hover),
+::highlight(gloss-active) {
+	background-color: rgb(128 128 128 / 0.24);
+}
+::highlight(gloss-hover-own),
+::highlight(gloss-active-own) {
+	background-color: #ffd23f;
+	color: #211c0c;
+}

@@ -13,4 +13,25 @@ crons.interval(
 	{}
 );
 
+crons.interval(
+	"restart due and interrupted curius work",
+	{ minutes: 5 },
+	internal.curiusWorker.sweep,
+	{}
+);
+
+crons.interval(
+	"delete stale curius friend feeds",
+	{ hours: 24 },
+	internal.curius.deleteStaleFriends,
+	{}
+);
+
+crons.interval(
+	"forget old client request ids",
+	{ hours: 24 },
+	internal.account.forgetOldCreateIds,
+	{}
+);
+
 export default crons;
