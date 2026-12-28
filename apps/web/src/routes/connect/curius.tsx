@@ -23,7 +23,7 @@ import {
 	sendToExtension,
 	startCurius,
 } from "@/lib/extension-bridge";
-import { markWelcomeDone } from "@/lib/onboarding";
+import { isSettingUp, markWelcomeDone } from "@/lib/onboarding";
 import { requireSession } from "@/lib/require-session";
 import { convex } from "@/utils/api";
 
@@ -169,7 +169,7 @@ function ConnectCuriusPage() {
 		return (
 			<Screen
 				action={
-					<Link className={buttonVariants({ size: "lg" })} to="/install">
+					<Link className={buttonVariants({ size: "lg" })} to="/welcome">
 						Get the extension
 					</Link>
 				}
@@ -463,8 +463,9 @@ function Confirm({
 				}
 				onCancel={onCancel}
 				onStarted={() => {
-					markWelcomeDone();
-					void navigate({ to: "/" });
+					const next = isSettingUp() ? "/welcome" : "/";
+					if (next === "/") markWelcomeDone();
+					void navigate({ to: next });
 				}}
 				savesByDefault={!status.connected || (status.sendNewSaves ?? true)}
 			/>

@@ -24,9 +24,15 @@ import { PersonRow } from "@/components/profile/person-row";
 import { RelationshipActions } from "@/components/profile/relationship-actions";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { hasSeenCurius, pingExtension } from "@/lib/extension-bridge";
-import { markWelcomeDone } from "@/lib/onboarding";
+import { pingExtension } from "@/lib/extension-bridge";
+import {
+	markWelcomeDone,
+	saysNoCurius,
+	setNoCurius,
+	setSettingUp,
+} from "@/lib/onboarding";
 import { requireSession } from "@/lib/require-session";
+import { detectStore, STORES } from "@/lib/stores";
 
 export const Route = createFileRoute("/welcome")({
 	component: WelcomePage,
@@ -35,6 +41,8 @@ export const Route = createFileRoute("/welcome")({
 });
 
 const EXTENSION_POLL_MS = 3000;
+const STEPS = ["extension", "curius", "highlight", "friends"] as const;
+const PRACTICE_URL = "https://en.wikipedia.org/wiki/Marginalia";
 
 function WelcomePage() {
 	const navigate = useNavigate();
@@ -45,21 +53,16 @@ function WelcomePage() {
 		isAuthenticated ? {} : "skip"
 	);
 	const hasExtension = useExtensionPresence();
-	const [hasCurius, setHasCurius] = useState(false);
+	// Imports keep their own dates, so one just made is among the newest.
+	const latest = useQuery(
+		api.highlights.listMine,
+		isAuthenticated ? { paginationOpts: { numItems: 5, cursor: null } } : "skip"
+	)?.page;
+	const [noCurius, setNoCuriusState] = useState(saysNoCurius);
 
-	useEffect(() => {
-		if (!hasExtension) return;
-		let cancelled = false;
-		void (async () => {
-			const seen = await hasSeenCurius();
-			if (!cancelled) setHasCurius(seen);
-		})();
-		return () => {
-			cancelled = true;
-		};
-	}, [hasExtension]);
+	useEffect(() => setSettingUp(true), []);
 
-	if (!profile) {
+	if (!profile || curius === undefined || latest === undefined) {
 		return (
 			<Page>
 				<OfflineNotice />
@@ -69,8 +72,27 @@ function WelcomePage() {
 	}
 	if (!profile.username) return <Navigate replace to="/u/setup" />;
 
+	const isDone = {
+		extension: hasExtension === true,
+		curius: curius?.connected === true || noCurius,
+		highlight: latest?.some(({ importSource }) => !importSource) === true,
+		friends: profile.friendCount > 0,
+	};
+	const allDone = Object.values(isDone).every(Boolean);
+	// The first one left gets the filled button.
+	const current = STEPS.find((step) => !isDone[step]);
+	const variant = (step: (typeof STEPS)[number]) =>
+		step === current ? "default" : "outline";
+
+	function skipCurius(value: boolean) {
+		setNoCurius(value);
+		setNoCuriusState(value);
+	}
+
 	function finish() {
 		markWelcomeDone();
+		// Otherwise the homepage offers the way back here.
+		if (allDone) setSettingUp(false);
 		void navigate({ to: "/" });
 	}
 
@@ -78,83 +100,172 @@ function WelcomePage() {
 		<Page className="max-w-[640px]">
 			<h1 className={TITLE}>Read something, and write in the margin</h1>
 			<p className={`mt-3 ${LEAD}`}>
-				Welcome, {profile.name || profile.username}. Set these up in any order,
-				or come back to them later.
+				Welcome, {profile.name || profile.username}. Four short steps, and this
+				page keeps your place.
 			</p>
 
 			<ol className="mt-8 border-t border-rule">
 				<Step
-					isDone={hasExtension === true}
-					title={hasExtension ? "Extension installed" : "Install the extension"}
+					isDone={isDone.extension}
+					title={isDone.extension ? "Extension added" : "Add the extension"}
 				>
-					{hasExtension
-						? "Select a sentence on any page to highlight it."
-						: "It's what lets you highlight on the pages you read."}
-					{hasExtension === false && (
-						<div className="mt-3">
-							<Link
-								className={buttonVariants({ variant: "outline" })}
-								to="/install"
-							>
-								Get the extension
-							</Link>
-						</div>
+					{isDone.extension ? (
+						"Gloss is in your browser."
+					) : (
+						<InstallStep
+							isChecking={hasExtension === null}
+							variant={variant("extension")}
+						/>
 					)}
 				</Step>
 
 				<Step
-					isDone={profile.friendCount > 0}
+					isDone={isDone.curius}
 					title={
-						profile.friendCount > 0 ? "You've added a friend" : "Find friends"
+						curius?.connected
+							? "Curius connected"
+							: noCurius
+								? "No Curius library"
+								: "Bring your Curius library"
 					}
 				>
-					Friends see each other's highlights on pages they both read.
-					<FriendSearch />
-				</Step>
-
-				{(curius?.connected || hasCurius) && (
-					<Step
-						isDone={curius?.connected === true}
-						title={
-							curius?.connected
-								? "Curius connected"
-								: "Bring your Curius library"
-						}
-					>
-						{curius?.connected ? (
-							"Your pages and highlights are coming over. You can follow along in settings."
-						) : (
-							<>
-								Your pages and highlights come to Gloss, and your friends'
-								highlights show up as you read.
-								<div className="mt-3">
+					{curius?.connected ? (
+						<>
+							Your library and the people you follow come along.{" "}
+							<Link className={TEXT_LINK} hash="curius" to="/settings">
+								See how it's going
+							</Link>
+						</>
+					) : noCurius ? (
+						<button
+							className="g-text-button"
+							onClick={() => skipCurius(false)}
+							type="button"
+						>
+							I do use Curius
+						</button>
+					) : (
+						<>
+							Your pages, highlights and tags come to Gloss, and you keep seeing
+							what people you follow there highlight.
+							{hasExtension === false && " You need the extension first."}
+							<div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-2">
+								{hasExtension && (
 									<Link
-										className={buttonVariants({ variant: "outline" })}
+										className={buttonVariants({ variant: variant("curius") })}
 										to="/connect/curius"
 									>
 										Connect Curius
 									</Link>
+								)}
+								<button
+									className="g-text-button"
+									onClick={() => skipCurius(true)}
+									type="button"
+								>
+									I don't use Curius
+								</button>
+							</div>
+						</>
+					)}
+				</Step>
+
+				<Step
+					isDone={isDone.highlight}
+					title={
+						isDone.highlight
+							? "First sentence highlighted"
+							: "Highlight a sentence"
+					}
+				>
+					{isDone.highlight ? (
+						<>
+							It's in{" "}
+							<Link className={TEXT_LINK} to="/library">
+								your library
+							</Link>
+							, and on the page when you go back.
+						</>
+					) : (
+						<>
+							Open something to read, select a sentence and press Highlight.
+							{hasExtension && (
+								<div className="mt-3">
+									<a
+										className={buttonVariants({
+											variant: variant("highlight"),
+										})}
+										href={PRACTICE_URL}
+										rel="noopener"
+										target="_blank"
+									>
+										Try it on an article about margins
+									</a>
 								</div>
-							</>
-						)}
-					</Step>
-				)}
+							)}
+						</>
+					)}
+				</Step>
+
+				<Step
+					isDone={isDone.friends}
+					title={isDone.friends ? "You've added a friend" : "Find friends"}
+				>
+					Friends see each other's highlights on pages they both read.
+					{curius?.connected && (
+						<>
+							{" "}
+							<Link className={TEXT_LINK} hash="curius" to="/friends">
+								See who you follow on Curius
+							</Link>
+						</>
+					)}
+					<FriendSearch />
+				</Step>
 			</ol>
 
-			<Button className="mt-8" onClick={finish} size="lg">
-				Go to your homepage
+			<Button
+				className="mt-8"
+				onClick={finish}
+				size="lg"
+				variant={allDone ? "default" : "outline"}
+			>
+				{allDone ? "Go to your homepage" : "Finish later"}
 			</Button>
-
-			{curius && !curius.connected && !hasCurius && (
-				<p className="mt-7 text-body text-soft">
-					Have a Curius library?{" "}
-					<Link className={TEXT_LINK} to="/connect/curius">
-						Connect it any time
-					</Link>
-					.
-				</p>
-			)}
 		</Page>
+	);
+}
+
+/** Opens the store in its own tab, so that this page stays where it is. */
+function InstallStep({
+	isChecking,
+	variant,
+}: {
+	isChecking: boolean;
+	variant: "default" | "outline";
+}) {
+	const [detected] = useState(() => detectStore(navigator.userAgent));
+	if (isChecking) return "Looking for it…";
+	if (!detected) {
+		return "Gloss works in Firefox and Chrome on a computer. Open gloss.space there, and carry on from here.";
+	}
+	const { name, url } = STORES[detected];
+	return (
+		<>
+			{url
+				? "It's what lets you highlight on the pages you read. Once it's added, you'll come back here."
+				: `Gloss is coming to the ${name}. Until then, you can load it yourself.`}
+			<div className="mt-3">
+				<a
+					className={buttonVariants({ variant })}
+					href={url ?? "/install"}
+					rel="noopener"
+					target="_blank"
+				>
+					{url ? `Get it from ${name}` : "See how"}
+				</a>
+			</div>
+		</>
 	);
 }
 
