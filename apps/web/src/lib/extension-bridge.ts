@@ -137,8 +137,3 @@ export async function startCurius(
 	}
 	return START_ERRORS.find((known) => known === result.error) ?? "failed";
 }
-
-export async function hasSeenCurius(): Promise<boolean> {
-	const result = asRecord(await sendToExtension({ type: "CURIUS_SEEN" }));
-	return result.seen === true;
-}

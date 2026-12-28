@@ -12,14 +12,14 @@ export { expect } from "@playwright/test";
 
 export const test = base.extend<{
 	/** Create a user that is deleted when the test ends. */
-	newUser: (name: string) => Promise<TestUser>;
+	newUser: (name: string, hasUsername?: boolean) => Promise<TestUser>;
 	/** Open a page signed in as `user`, in its own browser context. */
 	signIn: (user: TestUser) => Promise<Page>;
 }>({
 	newUser: async ({}, use) => {
 		const users: TestUser[] = [];
-		await use(async (name) => {
-			const user = await createUser(name);
+		await use(async (name, hasUsername) => {
+			const user = await createUser(name, hasUsername);
 			users.push(user);
 			return user;
 		});

@@ -36,14 +36,18 @@ function UsernameSetupPage() {
 	);
 	const [checkingUsername, setCheckingUsername] = useState("");
 	const [debouncedUsername, setDebouncedUsername] = useState("");
+	const [isClaiming, setIsClaiming] = useState(false);
 
 	const profile = useQuery(api.users.getMe);
 	const setUsernameMutation = useMutation(api.users.setUsername);
 
-	// Check username availability
+	// Not while claiming: the answer is live, so a name that has just become
+	// theirs would show as taken until the next page opens.
 	const availability = useQuery(
 		api.users.checkUsername,
-		debouncedUsername.length >= 3 ? { username: debouncedUsername } : "skip"
+		debouncedUsername.length >= 3 && !isClaiming
+			? { username: debouncedUsername }
+			: "skip"
 	);
 
 	// Covers both arriving here with a username and having just claimed one.
@@ -69,9 +73,11 @@ function UsernameSetupPage() {
 			username: "",
 		},
 		onSubmit: async ({ value }) => {
+			setIsClaiming(true);
 			try {
 				await setUsernameMutation({ username: value.username.toLowerCase() });
 			} catch (err) {
+				setIsClaiming(false);
 				toast.error(errorMessage(err, "Couldn't claim that username."));
 			}
 		},
@@ -103,8 +109,8 @@ function UsernameSetupPage() {
 	const isLongEnough = checkingUsername.length >= 3;
 	const isAvailable = isSettled && availability?.available;
 	const checkingAvailability =
-		isLongEnough && (!isSettled || availability === undefined);
-	const showAvailability = isLongEnough && !checkingAvailability;
+		isLongEnough && !isClaiming && (!isSettled || availability === undefined);
+	const showAvailability = isLongEnough && !isClaiming && !checkingAvailability;
 
 	return (
 		<Page className="max-w-[440px]">
@@ -175,10 +181,15 @@ function UsernameSetupPage() {
 					{(state) => (
 						<Button
 							size="lg"
-							disabled={!state.canSubmit || state.isSubmitting || !isAvailable}
+							disabled={
+								!state.canSubmit ||
+								state.isSubmitting ||
+								isClaiming ||
+								!isAvailable
+							}
 							type="submit"
 						>
-							{state.isSubmitting ? "Claiming" : "Claim username"}
+							{isClaiming ? "Claiming" : "Claim username"}
 						</Button>
 					)}
 				</form.Subscribe>

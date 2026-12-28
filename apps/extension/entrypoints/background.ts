@@ -89,17 +89,39 @@ async function answer(
 	}
 }
 
+/** Pages people install from. The welcome page lists what comes next. */
+const INSTALLED_FROM = ["/welcome", "/install"];
+
 /**
  * Browsers don't run content scripts in tabs that were already open, so a
- * Gloss tab has to reload before it can hand over its session.
+ * Gloss tab has to reload before it can hand over its session. Then brings
+ * back the one they were setting up in, since the store opened another.
  */
 async function greetNewInstall(): Promise<void> {
 	const { hostname, protocol } = new URL(WEB_URL);
 	const tabs = await browser.tabs.query({ url: `${protocol}//${hostname}/*` });
-	const glossTabs = tabs.filter((tab) => tab.url?.startsWith(`${WEB_URL}/`));
-	for (const tab of glossTabs) {
-		if (tab.id !== undefined) await browser.tabs.reload(tab.id);
+	// Nothing happens by itself in private windows.
+	const glossTabs = tabs.filter(
+		({ incognito, url }) => !incognito && url?.startsWith(`${WEB_URL}/`)
+	);
+	const [setupTab] = glossTabs
+		.filter(({ url }) => url && INSTALLED_FROM.includes(new URL(url).pathname))
+		.toSorted((a, b) => (b.lastAccessed ?? 0) - (a.lastAccessed ?? 0));
+	if (setupTab?.id !== undefined) {
+		await browser.tabs.update(setupTab.id, {
+			url: `${WEB_URL}/welcome`,
+			active: true,
+		});
+		if (setupTab.windowId !== undefined) {
+			await browser.windows.update(setupTab.windowId, { focused: true });
+		}
 	}
+	// A tab may have closed by now, which must not keep the others from loading.
+	await Promise.allSettled(
+		glossTabs
+			.filter((tab) => tab !== setupTab)
+			.map(({ id }) => id !== undefined && browser.tabs.reload(id))
+	);
 	// Development builds start on a fresh profile every time.
 	if (glossTabs.length === 0 && import.meta.env.MODE === "production") {
 		await browser.tabs.create({ url: `${WEB_URL}/welcome` });

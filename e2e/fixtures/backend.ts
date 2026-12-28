@@ -55,12 +55,20 @@ async function devPost(path: string, body: unknown): Promise<Response> {
 	return response;
 }
 
-export async function createUser(displayName: string): Promise<TestUser> {
+export async function createUser(
+	displayName: string,
+	/** False for someone who still has to choose a username. */
+	hasUsername = true
+): Promise<TestUser> {
 	const suffix = randomUUID().replaceAll("-", "").slice(0, 10);
 	const username = `e2e_${suffix}`;
 	const name = `${displayName} ${suffix}`;
 	const email = `${username}@gloss.test`;
-	await devPost("/api/_dev/create-user", { email, name, username });
+	await devPost("/api/_dev/create-user", {
+		email,
+		name,
+		...(hasUsername && { username }),
+	});
 
 	const session = await devPost("/api/auth/_dev/create-session", { email });
 	const { cookies } = (await session.json()) as { cookies: SessionCookie[] };

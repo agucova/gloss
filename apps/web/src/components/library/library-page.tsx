@@ -125,7 +125,7 @@ function NothingSaved() {
 	return (
 		<EmptyState
 			action={
-				<Link className="g-button" to="/install">
+				<Link className="g-button" to="/welcome">
 					Get the extension
 				</Link>
 			}

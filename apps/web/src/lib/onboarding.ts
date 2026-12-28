@@ -1,6 +1,27 @@
 /** Whether the welcome step has been dismissed on this device. */
 export const WELCOME_DONE_KEY = "gloss.onboarding.welcomeDone";
 
+/** Set from the first visit to the welcome page until it's finished or dismissed. */
+const SETTING_UP_KEY = "gloss.onboarding.settingUp";
+const NO_CURIUS_KEY = "gloss.onboarding.noCurius";
+
+function readFlag(key: string): boolean {
+	try {
+		return window.localStorage.getItem(key) === "1";
+	} catch {
+		return false;
+	}
+}
+
+function writeFlag(key: string, value: boolean): void {
+	try {
+		if (value) window.localStorage.setItem(key, "1");
+		else window.localStorage.removeItem(key);
+	} catch {
+		// Storage blocked. At worst, the welcome page shows again or isn't offered.
+	}
+}
+
 interface OnboardingProfile {
 	username?: string;
 	highlightCount: number;
@@ -9,19 +30,28 @@ interface OnboardingProfile {
 }
 
 export function hasCompletedWelcome(): boolean {
-	try {
-		return window.localStorage.getItem(WELCOME_DONE_KEY) === "1";
-	} catch {
-		return false;
-	}
+	return readFlag(WELCOME_DONE_KEY);
 }
 
 export function markWelcomeDone(): void {
-	try {
-		window.localStorage.setItem(WELCOME_DONE_KEY, "1");
-	} catch {
-		// Storage blocked. The welcome page may show again, which is harmless.
-	}
+	writeFlag(WELCOME_DONE_KEY, true);
+}
+
+/** Whether pages that end a step should lead back to the welcome page. */
+export function isSettingUp(): boolean {
+	return readFlag(SETTING_UP_KEY);
+}
+
+export function setSettingUp(value: boolean): void {
+	writeFlag(SETTING_UP_KEY, value);
+}
+
+export function saysNoCurius(): boolean {
+	return readFlag(NO_CURIUS_KEY);
+}
+
+export function setNoCurius(value: boolean): void {
+	writeFlag(NO_CURIUS_KEY, value);
 }
 
 /**

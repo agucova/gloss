@@ -11,6 +11,7 @@ import { LEAD, TEXT_LINK, TITLE } from "@/components/page";
 import { buttonVariants } from "@/components/ui/button";
 import { REPO_URL } from "@/lib/contact";
 import { pingExtension } from "@/lib/extension-bridge";
+import { isSettingUp } from "@/lib/onboarding";
 import { detectStore, STORES } from "@/lib/stores";
 
 export const Route = createFileRoute("/install")({
@@ -49,6 +50,7 @@ function InstallRoute() {
 	}, []);
 
 	const store = detected ? STORES[detected] : null;
+	const next = isAuthenticated && isSettingUp() ? "/welcome" : "/";
 
 	return (
 		<PaperShell>
@@ -70,9 +72,13 @@ function InstallRoute() {
 						<PrimaryLink>
 							<Link
 								className={buttonVariants({ size: "lg" })}
-								to={isAuthenticated ? "/" : "/login"}
+								to={isAuthenticated ? next : "/login"}
 							>
-								{isAuthenticated ? "Go to your homepage" : "Sign in"}
+								{!isAuthenticated
+									? "Sign in"
+									: next === "/welcome"
+										? "Continue setting up"
+										: "Go to your homepage"}
 							</Link>
 						</PrimaryLink>
 					) : (
