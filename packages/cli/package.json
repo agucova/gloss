@@ -57,7 +57,7 @@
 	},
 	"devDependencies": {
 		"@gloss/config": "workspace:*",
-		"@types/node": "^22.20.8",
+		"@types/node": "^26.6.12",
 		"tsup": "^9.0.0",
 		"typescript": "^7.1.2"
 	},
